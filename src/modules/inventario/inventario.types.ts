@@ -98,3 +98,26 @@ export type ConsultarProductosResponse = {
   exito: true;
   productos: ProductoCatalogo[];
 };
+
+// --- SUGERENCIAS ---
+
+/** Resumen de las ventas de un producto sugerible (activo y con stock), ya agregado por la base. */
+export type ActividadProductoSugerible = {
+  idProducto: number;
+  /** Cantidad de ventas distintas dentro de la ventana de los más vendidos; 0 si solo tiene ventas anteriores. */
+  cantidadVentasRecientes: number;
+  /**
+   * Fecha y hora de la última venta, sin límite de antigüedad. Texto en UTC, de ancho fijo y con microsegundos
+   * (`AAAA-MM-DDTHH:MI:SS.ffffffZ`): se compara como texto sin perder precisión.
+   */
+  fechaHoraUltimaVenta: string;
+};
+
+/** Cuerpo de la respuesta 200 de `GET /api/productos/sugerencias`. */
+export type ConsultarSugerenciasResponse = {
+  exito: true;
+  /** Ids de producto, en orden de mostrado. */
+  masVendidos: number[];
+  /** Ids de producto, del vendido más recientemente al más antiguo, sin repetir los de `masVendidos`. */
+  vendidosRecien: number[];
+};
