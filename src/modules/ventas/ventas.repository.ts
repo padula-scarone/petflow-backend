@@ -1,6 +1,7 @@
 import type { Prisma } from "../../generated/prisma/client.js";
 import { fechaCalendarioATexto, textoAFechaCalendario } from "../../shared/fecha-calendario.js";
 import { prisma } from "../../shared/prisma.js";
+import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import { construirCondicionCambiosActivos } from "../cambios-mercaderia/cambios-mercaderia.repository.js";
 import type { Deudor } from "../deudores/deudores.types.js";
 import type { DecimalExacto } from "../inventario/inventario.types.js";
@@ -401,6 +402,7 @@ export async function liquidarFiadoAtomico(
  * (409 `VENTA_CON_CAMBIOS`); si gana la anulación, el alta espera y lee la venta ya ANULADA (409). Aquí no se agrega
  * un `FOR UPDATE` antes de leer a propósito: con él, un cobro (Liquidar Fiado) simultáneo se vería ya confirmado y
  * la venta recién cobrada se anularía, en lugar de responder 409.
+ * La espera del bloqueo cuenta dentro del tiempo de la transacción: por eso usa `TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS`.
  * @param input Parámetro de ruta, motivo validado y usuario del token.
  * @param evaluar Evaluación de negocio, ejecutada dentro de la transacción con datos recién leídos.
  * @returns Los datos de la anulación persistida.
@@ -529,7 +531,7 @@ export async function anularVentaAtomica(
       fechaHoraAnulacion: decision.fechaHoraAnulacion,
       motivo: input.motivo,
     };
-  });
+  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS });
 }
 
 // --- LECTURAS AGRUPADAS DE CAMBIOS Y PAGOS ---

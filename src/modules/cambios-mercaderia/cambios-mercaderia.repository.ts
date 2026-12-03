@@ -2,6 +2,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { prisma } from "../../shared/prisma.js";
+import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import {
   crearErrorCambioYaAnulado,
   crearErrorSinCajaParaCambio,
@@ -76,6 +77,7 @@ export function construirCondicionCambiosActivos(
  * ticket (el segundo ve lo que devolvió el primero y no puede superar lo vendido). READ COMMITTED a propósito: cada
  * sentencia posterior al bloqueo ve lo confirmado por quien tenía la fila antes.
  * Orden de bloqueos, el mismo que la anulación de venta: primero la venta y después los productos por `idProducto`.
+ * La espera del bloqueo cuenta dentro del tiempo de la transacción: por eso usa `TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS`.
  * @param input Cuerpo validado del cambio más el usuario tomado del token.
  * @param calcular Cálculo de negocio, ejecutado dentro de la transacción con datos recién leídos.
  * @returns Los datos del cambio persistido y el cambio releído (detalle completo).
@@ -258,7 +260,7 @@ export async function registrarCambioAtomico(
       },
       detalle,
     };
-  });
+  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS });
 }
 
 // --- ANULACIÓN DE CAMBIO ---
