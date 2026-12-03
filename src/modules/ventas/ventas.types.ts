@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { FechaHorarioEntrega } from "../../shared/datos-envio-venta.js";
 import type { Deudor } from "../deudores/deudores.types.js";
 import type { DecimalExacto } from "../inventario/inventario.types.js";
 import type {
@@ -131,7 +132,8 @@ export type RegistrarVentaResponse = {
     direccionEnvio: string | null;
     /** Destinatario del envío tal como quedó guardado (ya recortado). Nulo con retiro o si no se indicó. Dato personal. */
     destinatarioEnvio: string | null;
-  };
+    // Suma `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta` tal como quedaron guardadas
+  } & FechaHorarioEntrega;
 };
 
 // --- HISTORIAL DE VENTAS: ENTRADA Y FILTRO ---
@@ -325,7 +327,8 @@ export type VentaDetallada = {
   pagos: PagoVentaDetallado[];
   /** Nulo si la venta no está ANULADA o si se anuló antes de que se registrara la auditoría. */
   anulacion: AnulacionVenta | null;
-};
+  // Suma la fecha y el horario de entrega, ya convertidos a texto por el repositorio
+} & FechaHorarioEntrega;
 
 // --- CONSULTA DE UNA VENTA: RESPUESTA HTTP ---
 
@@ -399,7 +402,8 @@ export type VentaConsultada = {
   pagos: PagoVentaConsultado[];
   /** Nulo si la venta no está ANULADA o si se anuló antes de que se registrara la auditoría. */
   anulacion: AnulacionConsultada | null;
-};
+  // Suma la fecha y el horario de entrega, nulos con retiro y en las ventas anteriores. No viajan en el historial
+} & FechaHorarioEntrega;
 
 /** Respuesta exitosa de `GET /api/ventas/:idVenta`. */
 export type ConsultarVentaResponse = {

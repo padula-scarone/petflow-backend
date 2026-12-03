@@ -106,6 +106,9 @@ export async function registrarVenta(input: RegistrarVentaInput): Promise<Regist
       // Lo guardado, no un eco del body: nula con retiro
       direccionEnvio: venta.direccionEnvio,
       destinatarioEnvio: venta.destinatarioEnvio,
+      fechaEntrega: venta.fechaEntrega,
+      horaEntregaDesde: venta.horaEntregaDesde,
+      horaEntregaHasta: venta.horaEntregaHasta,
     },
   };
 }
@@ -119,10 +122,11 @@ export async function registrarVenta(input: RegistrarVentaInput): Promise<Regist
  * @param productos Productos leídos de la BD con sus valores vigentes.
  * @param medios Medios de pago leídos de la BD, con su tipo.
  * @param deudor Deudor leído de la BD para `input.idDeudor`, o `null` si el body no lo trajo o no existe.
- * @param ahora Instante actual del servidor: define qué día es "hoy" en Argentina para validar la fecha estimada de pago.
+ * @param ahora Instante actual del servidor: define qué día es "hoy" en Argentina para validar la fecha estimada de pago
+ * y la fecha de entrega.
  * @returns Líneas, pagos (con recibido y vuelto si corresponde), totales y estado final de la venta.
- * @throws {ErrorNegocio} Deudor inexistente (404), fecha estimada de pago anterior a hoy (400), producto o medio
- * inexistente/inactivo, cantidad inválida, descuento excesivo, pagos que no cuadran, stock insuficiente en algún producto,
+ * @throws {ErrorNegocio} Deudor inexistente (404), fecha estimada de pago o fecha de entrega anterior a hoy (400), producto o
+ * medio inexistente/inactivo, cantidad inválida, descuento excesivo, pagos que no cuadran, stock insuficiente en algún producto,
  * monto recibido en un medio que no es efectivo o menor al monto final. Se lanza como objeto puro, no como Error.
  */
 export function calcularVenta(
@@ -143,6 +147,12 @@ export function calcularVenta(
   // Zod ya garantizó que viene en un fiado y con formato válido; la comparación de texto equivale a la cronológica (AAAA-MM-DD)
   if (input.fechaEstimadaPago != null && input.fechaEstimadaPago < calcularHoyArgentina(ahora)) {
     throw crearErrorNegocio("La fecha estimada de pago no puede ser anterior a hoy", 400);
+  }
+
+  // Tampoco se puede pedir un envío para un día pasado; hoy vale, sin mirar si la hora ya pasó. Va antes de los ítems por
+  // el mismo motivo: no se llega a descontar stock. El esquema Zod garantiza que solo viene con ENVIO
+  if (input.fechaEntrega != null && input.fechaEntrega < calcularHoyArgentina(ahora)) {
+    throw crearErrorNegocio("La fecha de entrega no puede ser anterior a hoy", 400);
   }
 
   const productosPorId = new Map(productos.map((producto) => [producto.idProducto, producto]));
@@ -504,6 +514,10 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
     direccionEnvio: venta.direccionEnvio,
     // Igual que la dirección: nulo con retiro, si no se indicó y en las ventas anteriores; tampoco va en el historial
     destinatarioEnvio: venta.destinatarioEnvio,
+    // Mismo criterio: nulas con retiro y en las ventas anteriores, y fuera del historial
+    fechaEntrega: venta.fechaEntrega,
+    horaEntregaDesde: venta.horaEntregaDesde,
+    horaEntregaHasta: venta.horaEntregaHasta,
     // Solo lectura: las ventas anteriores al vínculo con deudores conservan este texto y su `deudor` es nulo
     clienteReferencia: venta.clienteReferencia,
     deudor: venta.deudor,

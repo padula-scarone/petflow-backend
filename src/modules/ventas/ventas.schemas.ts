@@ -106,6 +106,20 @@ export const DIRECCION_ENVIO_LONGITUD_MAXIMA = 200;
 /** Largo máximo de `destinatarioEnvio`: coincide con la columna `ventas.destinatario_envio` (VARCHAR(100)). */
 export const DESTINATARIO_ENVIO_LONGITUD_MAXIMA = 100;
 
+// --- HORARIO DE ENTREGA ---
+// Va antes de `registrarVentaSchema` porque se evalúa al cargar el módulo: usarlo más arriba que su declaración fallaría.
+
+/** Hora `HH:MM` de 00:00 a 23:59, con dos dígitos en cada parte. Sin bandera `g`: se reutiliza con `test`. */
+const PATRON_HORA_DEL_DIA = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Mensaje único de una hora inválida: sirve para el formato, el texto vacío y el tipo de dato incorrecto. */
+const MENSAJE_HORA_DEL_DIA = "La hora debe tener formato HH:MM (00:00 a 23:59)";
+
+/** Hora del día como texto `HH:MM`. No se recorta: un texto con espacios se rechaza. */
+export const horaDelDiaSchema = z
+  .string({ error: MENSAJE_HORA_DEL_DIA })
+  .regex(PATRON_HORA_DEL_DIA, MENSAJE_HORA_DEL_DIA);
+
 // --- ESQUEMA PRINCIPAL ---
 
 /**
@@ -117,6 +131,11 @@ export const DESTINATARIO_ENVIO_LONGITUD_MAXIMA = 100;
  * `destinatarioEnvio` (1 a 100, recortado) es opcional con ENVIO y no se admite con RETIRO; tiene el mismo trato de dato personal.
  * `fechaEstimadaPago` (`AAAA-MM-DD`) es opcional y nula equivale a omitida ("sin fecha"); solo se admite en un fiado:
  * una venta de contado con fecha no nula es 400. Que no sea anterior a hoy lo verifica el service (depende del reloj).
+ * `fechaEntrega` (`AAAA-MM-DD`) es obligatoria con ENVIO y no se admite con RETIRO. `horaEntregaDesde` y `horaEntregaHasta`
+ * (`HH:MM`) son opcionales e independientes, tampoco se admiten con RETIRO y `desde` no puede ser posterior a `hasta` (iguales
+ * sí). En los tres, omitido y `null` equivalen a "sin dato". Que la fecha no sea anterior a hoy lo verifica el service.
+ * Las reglas cruzadas del `superRefine` se evalúan aunque otro campo tenga un error de formato, pero Zod no las ejecuta si
+ * algún campo tiene un tipo incorrecto, un enumerado inválido o falta un obligatorio: aparecen en el intento siguiente.
  * El vendedor no viaja en el body: sale del token. Si llega `idUsuario`, Zod lo descarta sin error (el objeto no es estricto).
  * Lo mismo pasa con `clienteReferencia`, que ya no forma parte del contrato: se descarta y no se guarda.
  */
@@ -141,6 +160,10 @@ export const registrarVentaSchema = z
         `El destinatario de envío admite hasta ${DESTINATARIO_ENVIO_LONGITUD_MAXIMA} caracteres`,
       )
       .optional(),
+    // Cuándo quiere recibir el envío. `nullish`: null es "sin dato", igual que omitirlo; la obligatoriedad va en el superRefine
+    fechaEntrega: fechaCalendarioSchema.nullish(),
+    horaEntregaDesde: horaDelDiaSchema.nullish(),
+    horaEntregaHasta: horaDelDiaSchema.nullish(),
     idDeudor: z.number().int().positive().max(ID_ENTERO_MAXIMO).optional(),
     fechaEstimadaPago: fechaCalendarioSchema.nullish(),
     items: z.array(itemVentaSchema).min(1),
@@ -182,6 +205,54 @@ export const registrarVentaSchema = z
         code: "custom",
         path: ["destinatarioEnvio"],
         message: "Una venta con retiro no admite destinatario de envío",
+      });
+    }
+
+    // La fecha de entrega también va de la mano de la modalidad: el envío la necesita y el retiro no la admite.
+    // `!= null` cubre omitido y null. Una fecha mal formada cuenta como enviada: ya la rechazó su propio campo
+    const hayFechaEntrega = data.fechaEntrega != null;
+    if (data.modalidadEntrega === "ENVIO" && !hayFechaEntrega) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["fechaEntrega"],
+        message: "Una venta con envío requiere la fecha de entrega",
+      });
+    }
+    if (data.modalidadEntrega === "RETIRO" && hayFechaEntrega) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["fechaEntrega"],
+        message: "Una venta con retiro no admite fecha de entrega",
+      });
+    }
+    // Con retiro tampoco hay horario: se marca cada hora enviada
+    if (data.modalidadEntrega === "RETIRO") {
+      for (const campo of ["horaEntregaDesde", "horaEntregaHasta"] as const) {
+        if (data[campo] != null) {
+          ctx.addIssue({
+            code: "custom",
+            path: [campo],
+            message: "Una venta con retiro no admite horario de entrega",
+          });
+        }
+      }
+    }
+    // El orden de la franja solo se compara con envío y con las dos horas bien formadas: este bloque también corre cuando
+    // una hora tiene mal formato, y comparar un texto como "" daría un segundo error falso. Con HH:MM la comparación de
+    // texto equivale a la cronológica; horas iguales son válidas
+    const { horaEntregaDesde, horaEntregaHasta } = data;
+    if (
+      data.modalidadEntrega === "ENVIO" &&
+      horaEntregaDesde != null &&
+      horaEntregaHasta != null &&
+      PATRON_HORA_DEL_DIA.test(horaEntregaDesde) &&
+      PATRON_HORA_DEL_DIA.test(horaEntregaHasta) &&
+      horaEntregaDesde > horaEntregaHasta
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["horaEntregaHasta"],
+        message: 'La hora "hasta" no puede ser anterior a la hora "desde"',
       });
     }
 
