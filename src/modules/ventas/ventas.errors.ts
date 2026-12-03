@@ -126,6 +126,25 @@ export function crearErrorFiadoConCobros(idVenta: number, accionRechazada: strin
   };
 }
 
+/** Codigo del 409 de la anulacion (baja) sobre una venta que tiene cambios de mercaderia ACTIVOS vinculados. */
+export const CODIGO_VENTA_CON_CAMBIOS = "VENTA_CON_CAMBIOS" as const;
+
+/**
+ * Crea el error de anular una venta que tiene devoluciones activas (cambios ACTIVOS vinculados).
+ * Usa 409 porque el pedido es válido pero choca con el estado actual de la venta: anularla repondría todo lo vendido
+ * y lo ya devuelto entraría dos veces al stock. El mensaje dice cómo destrabarlo.
+ * @param idVenta Id de la venta con cambios activos.
+ */
+export function crearErrorVentaConCambios(idVenta: number): ErrorNegocioConCodigo {
+  return {
+    ...crearErrorNegocio(
+      `La venta ${idVenta} tiene devoluciones activas: anule primero las devoluciones y vuelva a intentar`,
+      409,
+    ),
+    codigo: CODIGO_VENTA_CON_CAMBIOS,
+  };
+}
+
 // --- GUARDA DE TIPO ---
 
 /**

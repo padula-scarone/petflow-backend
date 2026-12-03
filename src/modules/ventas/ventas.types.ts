@@ -533,6 +533,8 @@ export type VentaAnulable = {
   fechaHoraPago: Date | null;
   /** `true` si la venta tiene al menos un cobro en `detalles_cobro_deudor`, sin importar su estado: no se puede anular. */
   tieneCobros: boolean;
+  /** `true` si la venta tiene al menos un cambio de mercadería ACTIVO vinculado: no se puede anular. Los ANULADOS no cuentan. */
+  tieneCambiosActivos: boolean;
 };
 
 /** Resultado de `evaluarAnulacion`: la venta se puede anular y estos son los datos para transicionarla. */

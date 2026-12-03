@@ -189,9 +189,10 @@ export async function postLiquidarFiado(req: Request, res: Response): Promise<vo
  * Valida el parámetro de ruta y el body (el motivo es obligatorio) y delega en el service. No contiene reglas de negocio.
  * La sesión y el rol los exige `requerirRol` en la ruta, no este handler.
  * Quien anula es el usuario del token (`res.locals.sesion`); un `idUsuario` en el body se ignora.
- * Respuestas: 200 si se anula; 400 con detalle por campo si `idVenta` o el motivo son inválidos; 403 si venció la ventana de tiempo;
- * 404 si la venta no existe; 409 si ya está anulada, tiene cobros de deudor (`codigo` `FIADO_CON_COBROS`),
- * cambió de estado durante el proceso o tuvo cobro y no hay caja abierta.
+ * Respuestas, en el orden en que se evalúan: 400 con detalle por campo si `idVenta` o el motivo son inválidos; 404 si la
+ * venta no existe; 409 si ya está anulada o tiene cobros de deudor (`codigo` `FIADO_CON_COBROS`); 403 si venció la ventana
+ * de tiempo; 409 si tiene devoluciones activas (`codigo` `VENTA_CON_CAMBIOS`) o tuvo cobro y no hay caja abierta.
+ * También 409 si cambió de estado durante el proceso. 200 si se anula.
  */
 export async function postAnularVenta(req: Request, res: Response): Promise<void> {
   // El parámetro de ruta llega como texto: el esquema lo convierte de forma estricta

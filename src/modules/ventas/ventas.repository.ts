@@ -10,6 +10,7 @@ import {
   crearErrorFiadoConCobros,
   crearErrorNegocio,
   crearErrorStockInsuficiente,
+  crearErrorVentaConCambios,
 } from "./ventas.errors.js";
 import type {
   AnulacionPersistida,
@@ -394,12 +395,19 @@ export async function liquidarFiadoAtomico(
  * sin error de serialización.
  * Baja lógica: no se borra ni se edita ningún pago ni `idCaja`; la reversión de caja es pasar a ANULADA.
  * La auditoría (fecha, usuario y motivo) se escribe en el mismo UPDATE que el estado.
+ *
+ * Concurrencia con el alta de cambios: el alta bloquea la fila de la venta (`FOR UPDATE`) antes de leerla, y el
+ * `updateMany` de aquí toma esa misma fila. Si gana el alta, el UPDATE espera y el recuento posterior ve el cambio
+ * (409 `VENTA_CON_CAMBIOS`); si gana la anulación, el alta espera y lee la venta ya ANULADA (409). Aquí no se agrega
+ * un `FOR UPDATE` antes de leer a propósito: con él, un cobro (Liquidar Fiado) simultáneo se vería ya confirmado y
+ * la venta recién cobrada se anularía, en lugar de responder 409.
  * @param input Parámetro de ruta, motivo validado y usuario del token.
  * @param evaluar Evaluación de negocio, ejecutada dentro de la transacción con datos recién leídos.
  * @returns Los datos de la anulación persistida.
- * @throws {ErrorNegocio} Las de la evaluación (404/409/409/403/409), una operación simultánea que cambió
- * el estado de la venta antes de esta (409) o un cobro parcial confirmado antes de esta (409 `FIADO_CON_COBROS`,
- * detectado tras el bloqueo con un `count` de `detalles_cobro_deudor`). Se lanza como objeto puro, no como Error.
+ * @throws {ErrorNegocio} Las de la evaluación (404/409/409/403/409/409), una operación simultánea que cambió
+ * el estado de la venta antes de esta (409), un cobro parcial confirmado antes de esta (409 `FIADO_CON_COBROS`) o
+ * un cambio de mercadería confirmado antes de esta (409 `VENTA_CON_CAMBIOS`); los dos últimos se detectan tras el
+ * bloqueo con un `count`. Se lanza como objeto puro, no como Error.
  */
 export async function anularVentaAtomica(
   input: AnularVentaInput,
@@ -427,6 +435,11 @@ export async function anularVentaAtomica(
       select: { idCaja: true },
     });
 
+    // Cambios ACTIVOS vinculados a la venta: el service rechaza (409) la anulacion si hay alguno
+    const cambiosActivos = await transaccion.cambioMercaderia.count({
+      where: construirCondicionCambiosActivos(input.idVenta),
+    });
+
     const decision = evaluar(
       ventaLeida === null
         ? null
@@ -437,6 +450,7 @@ export async function anularVentaAtomica(
             fechaHora: ventaLeida.fechaHora,
             fechaHoraPago: ventaLeida.fechaHoraPago,
             tieneCobros: ventaLeida._count.detallesCobroDeudor > 0,
+            tieneCambiosActivos: cambiosActivos > 0,
           },
       cajaAbierta !== null,
     );
@@ -477,6 +491,16 @@ export async function anularVentaAtomica(
     const cobrosRegistrados = await transaccion.detalleCobroDeudor.count({ where: { idVenta: input.idVenta } });
     if (cobrosRegistrados > 0) {
       throw crearErrorFiadoConCobros(input.idVenta, "anular");
+    }
+
+    // Rechequeo de cambios, por el mismo motivo: el alta de un cambio no modifica la fila de la venta (solo la bloquea),
+    // asi que el where del UPDATE no la frena. Si un alta se confirmo entre la lectura y el UPDATE, este count lo ve y el
+    // rollback deshace el cambio de estado. Desde aqui ningun alta puede colarse: la fila ya esta tomada.
+    const cambiosActivosTrasBloqueo = await transaccion.cambioMercaderia.count({
+      where: construirCondicionCambiosActivos(input.idVenta),
+    });
+    if (cambiosActivosTrasBloqueo > 0) {
+      throw crearErrorVentaConCambios(input.idVenta);
     }
 
     // --- REPOSICIÓN DE STOCK ---
