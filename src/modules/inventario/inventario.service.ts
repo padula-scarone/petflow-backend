@@ -1,12 +1,23 @@
-import { buscarProductosActivos } from "./inventario.repository.js";
+import { buscarActividadProductosSugeribles, buscarProductosActivos } from "./inventario.repository.js";
+import {
+  CANTIDAD_MAXIMA_MAS_VENDIDOS,
+  CANTIDAD_MAXIMA_VENDIDOS_RECIEN,
+  DIAS_VENTANA_MAS_VENDIDOS,
+} from "./inventario.schemas.js";
 import type {
+  ActividadProductoSugerible,
   ConsultarProductosInput,
   ConsultarProductosResponse,
+  ConsultarSugerenciasResponse,
   DecimalExacto,
   ProductoCatalogo,
   ProductoLeido,
   ProductoParaBolsaAbierta,
 } from "./inventario.types.js";
+
+// --- CONSTANTES ---
+
+const MILISEGUNDOS_POR_DIA = 24 * 60 * 60 * 1000;
 
 // --- REGLA DE BOLSA ABIERTA ---
 
@@ -93,4 +104,62 @@ export async function buscarProductos(consulta: ConsultarProductosInput): Promis
   const productos = await buscarProductosActivos(busqueda);
 
   return { exito: true, productos: productos.map(convertirProducto) };
+}
+
+// --- REGLAS DE SUGERENCIAS ---
+
+/**
+ * Calcula desde cuándo cuentan las ventas para los más vendidos. Es pura: el reloj se recibe.
+ * @param ahora Hora del servidor.
+ * @returns El instante `DIAS_VENTANA_MAS_VENDIDOS` x 24 horas anterior; una venta justo en ese instante cuenta.
+ */
+export function calcularInicioVentana(ahora: Date): Date {
+  return new Date(ahora.getTime() - DIAS_VENTANA_MAS_VENDIDOS * MILISEGUNDOS_POR_DIA);
+}
+
+/** Ordena del vendido más recientemente al más antiguo; ante la misma fecha y hora, por id ascendente. */
+function compararPorVentaMasReciente(primero: ActividadProductoSugerible, segundo: ActividadProductoSugerible): number {
+  // El texto es de ancho fijo y en UTC: comparar caracteres es comparar instantes
+  if (primero.fechaHoraUltimaVenta !== segundo.fechaHoraUltimaVenta) {
+    return primero.fechaHoraUltimaVenta > segundo.fechaHoraUltimaVenta ? -1 : 1;
+  }
+  return primero.idProducto - segundo.idProducto;
+}
+
+/**
+ * Arma las dos listas de sugerencias. Es pura: no accede a la base de datos ni modifica la entrada.
+ * @param actividad Resumen de los productos sugeribles (el repository ya excluyó inactivos, sin stock y ventas anuladas).
+ */
+export function calcularSugerencias(actividad: ReadonlyArray<ActividadProductoSugerible>): ConsultarSugerenciasResponse {
+  // Manda en cuántas ventas apareció, no cuánto se llevó
+  const masVendidos = actividad
+    .filter((producto) => producto.cantidadVentasRecientes > 0)
+    .sort(
+      (primero, segundo) =>
+        segundo.cantidadVentasRecientes - primero.cantidadVentasRecientes || compararPorVentaMasReciente(primero, segundo),
+    )
+    .slice(0, CANTIDAD_MAXIMA_MAS_VENDIDOS)
+    .map((producto) => producto.idProducto);
+
+  // Solo se excluyen los que quedaron en la lista: un candidato que no entró en el corte puede aparecer acá
+  const yaSugeridos = new Set(masVendidos);
+  const vendidosRecien = actividad
+    .filter((producto) => !yaSugeridos.has(producto.idProducto))
+    .sort(compararPorVentaMasReciente)
+    .slice(0, CANTIDAD_MAXIMA_VENDIDOS_RECIEN)
+    .map((producto) => producto.idProducto);
+
+  return { exito: true, masVendidos, vendidosRecien };
+}
+
+// --- CONSULTA DE SUGERENCIAS ---
+
+/**
+ * Sugiere productos para Registrar Venta sin que el vendedor escriba.
+ * @param ahora Hora del servidor; se inyecta para poder fijarla.
+ */
+export async function consultarSugerencias(ahora: Date = new Date()): Promise<ConsultarSugerenciasResponse> {
+  const actividad = await buscarActividadProductosSugeribles(calcularInicioVentana(ahora));
+
+  return calcularSugerencias(actividad);
 }
