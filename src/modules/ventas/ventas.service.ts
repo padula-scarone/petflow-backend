@@ -16,6 +16,7 @@ import {
   crearErrorNegocio,
   crearErrorSinCajaParaAnular,
   crearErrorStockInsuficiente,
+  crearErrorVentaConCambios,
   crearErrorVentaNoPendientePago,
   crearErrorVentaYaAnulada,
   crearErrorVentanaAnulacionVencida,
@@ -743,7 +744,8 @@ export function calcularLimiteVentana(ahora: Date): Date {
 /**
  * Aplica las reglas de negocio de la anulación sin acceder a la base de datos ni al reloj.
  * Es pura a propósito: así se prueba con datos de ejemplo sin conectarse a Supabase.
- * El orden de las comprobaciones es parte del contrato: 404, 409 (ya anulada), 409 (fiado con cobros), 403 (ventana), 409 (sin caja).
+ * El orden de las comprobaciones es parte del contrato: 404, 409 (ya anulada), 409 (fiado con cobros), 403 (ventana),
+ * 409 (con cambios activos), 409 (sin caja).
  * @param input Entrada validada de la anulación (solo se usa el id de la venta; el motivo y el usuario los persiste el repositorio).
  * @param venta Venta leída de la BD, o `null` si no existe.
  * @param ahora Instante actual del servidor.
@@ -751,7 +753,8 @@ export function calcularLimiteVentana(ahora: Date): Date {
  * @returns El estado anterior, el límite de la ventana y el instante de la anulación, para que el repositorio
  * condicione la transición y registre la auditoría con ese mismo instante.
  * @throws {ErrorNegocio} Venta inexistente (404), ya anulada (409), fiado con cobros (409 `FIADO_CON_COBROS`),
- * ventana vencida (403) o venta con cobro sin caja abierta (409). Se lanza como objeto puro, no como Error.
+ * ventana vencida (403), venta con cambios activos (409 `VENTA_CON_CAMBIOS`) o venta con cobro sin caja abierta (409).
+ * Se lanza como objeto puro, no como Error.
  */
 export function evaluarAnulacion(
   input: AnularVentaInput,
@@ -780,6 +783,12 @@ export function evaluarAnulacion(
   const fechaReferencia = venta.fechaHoraPago ?? venta.fechaHora;
   if (fechaReferencia < limiteVentana) {
     throw crearErrorVentanaAnulacionVencida(LIMITE_MINUTOS_ANULACION);
+  }
+
+  // La anulación repone todo lo vendido: con devoluciones activas, lo ya devuelto entraría dos veces al stock.
+  // Va después de la ventana: si el plazo venció, pedir que anulen las devoluciones no serviría de nada
+  if (venta.tieneCambiosActivos) {
+    throw crearErrorVentaConCambios(venta.idVenta);
   }
 
   // Solo una venta con cobro (COMPLETADA) revierte caja y por eso exige una caja abierta; el fiado pendiente solo repone stock

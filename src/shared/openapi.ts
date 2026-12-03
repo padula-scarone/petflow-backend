@@ -49,7 +49,7 @@ import {
   TEXTO_CLIENTE_LONGITUD_MAXIMA,
   VALOR_MEDIO_PAGO_MIXTO,
 } from "../modules/ventas/ventas.schemas.js";
-import { CODIGO_FIADO_CON_COBROS } from "../modules/ventas/ventas.errors.js";
+import { CODIGO_FIADO_CON_COBROS, CODIGO_VENTA_CON_CAMBIOS } from "../modules/ventas/ventas.errors.js";
 
 // --- ESQUEMAS REUTILIZABLES ---
 
@@ -1896,6 +1896,12 @@ const fiadoConCobros = crearEsquemaErrorConCodigo(
   "El fiado 12 ya tiene cobros registrados: no se puede cobrar por completo",
 );
 
+/** 409 de la anulación (baja) sobre una venta con cambios de mercadería ACTIVOS vinculados. */
+const ventaConCambios = crearEsquemaErrorConCodigo(
+  CODIGO_VENTA_CON_CAMBIOS,
+  "La venta 42 tiene devoluciones activas: anule primero las devoluciones y vuelva a intentar",
+);
+
 /** Error de validación (400) del cobro de fiados: mismo formato, con los campos propios del body. */
 const errorValidacionCobroDeudor = {
   ...errorValidacion,
@@ -2435,8 +2441,11 @@ export const openapiDocument = {
           "cuándo (reloj del servidor) y por qué; un `idUsuario` en el body se ignora. La respuesta trae `anulacion` con la fecha y el motivo, " +
           "y `GET /api/ventas/{idVenta}` la devuelve completa, con el usuario (nula en una venta no anulada o anulada antes de que se registrara). " +
           "Una venta `ANULADA` no se puede anular de nuevo (la auditoría original no se modifica) ni cobrar (409). " +
-          "Ante pedidos simultáneos sobre la misma venta (dos anulaciones, o un cobro y una anulación) solo uno gana y el otro responde 409. " +
-          "Orden de evaluación: 400, 404, 409 (ya anulada), 409 (fiado con cobros: `FIADO_CON_COBROS`), 403 (ventana vencida), 409 (sin caja abierta).",
+          "Una venta con al menos un cambio de mercadería `ACTIVO` vinculado no se puede anular (409 `VENTA_CON_CAMBIOS`, sin modificar la venta ni el stock): " +
+          "primero hay que anular esas devoluciones con `POST /api/cambios-mercaderia/{idCambio}/anulacion`. Los cambios `ANULADO` no bloquean. " +
+          "Ante pedidos simultáneos sobre la misma venta (dos anulaciones, un cobro y una anulación, o el alta de un cambio y una anulación) solo uno gana y el otro responde 409. " +
+          "Orden de evaluación: 400, 404, 409 (ya anulada), 409 (fiado con cobros: `FIADO_CON_COBROS`), 403 (ventana vencida), " +
+          "409 (con devoluciones activas: `VENTA_CON_CAMBIOS`), 409 (sin caja abierta).",
         parameters: [parametroIdVenta],
         requestBody: {
           required: true,
@@ -2488,17 +2497,25 @@ export const openapiDocument = {
           "409": {
             description:
               "La venta ya está ANULADA, cambió de estado mientras se procesaba (otra anulación o un cobro simultáneo), " +
-              "tuvo cobro y no hay ninguna caja abierta, o es un fiado con cobros de deudor, sin importar su estado " +
-              "(`FIADO_CON_COBROS`: no se anula; se evalúa antes que el plazo de 15 minutos)",
+              "tuvo cobro y no hay ninguna caja abierta, es un fiado con cobros de deudor, sin importar su estado " +
+              "(`FIADO_CON_COBROS`: no se anula; se evalúa antes que el plazo de 15 minutos), o tiene devoluciones activas " +
+              "(`VENTA_CON_CAMBIOS`: anular primero los cambios; se evalúa después del plazo)",
             content: {
               "application/json": {
-                schema: { oneOf: [errorNegocio, fiadoConCobros] },
+                schema: { oneOf: [errorNegocio, fiadoConCobros, ventaConCambios] },
                 examples: {
                   "Fiado con cobros": {
                     value: {
                       exito: false,
                       mensaje: "El fiado 12 ya tiene cobros registrados: no se puede anular",
                       codigo: "FIADO_CON_COBROS",
+                    },
+                  },
+                  "Venta con devoluciones activas": {
+                    value: {
+                      exito: false,
+                      mensaje: "La venta 42 tiene devoluciones activas: anule primero las devoluciones y vuelva a intentar",
+                      codigo: "VENTA_CON_CAMBIOS",
                     },
                   },
                 },
@@ -2561,6 +2578,8 @@ export const openapiDocument = {
           "**Ticket vinculado:** la venta debe estar `COMPLETADA` (409 si está `ANULADA` o `PENDIENTE_PAGO`), el producto devuelto debe figurar en sus detalles (400) " +
           "y la cantidad no puede superar lo vendido menos lo ya devuelto en cambios activos de ese ticket (409). No hay límite de tiempo para dar de alta un cambio sobre un ticket viejo. " +
           "No emite comprobante. " +
+          "**Simultaneidad con ticket:** los cambios y la anulación de una misma venta se procesan de a uno. Un segundo cambio ve lo que devolvió el primero " +
+          "(409 `CANTIDAD_EXCEDE_VENTA` si ya no alcanza) y, si la venta se anuló antes, responde 409 `VENTA_NO_VINCULABLE`. " +
           "**Respuesta:** `cambio` trae el mismo contenido que `GET /api/cambios-mercaderia/{idCambio}` (releído dentro de la misma transacción) más los campos planos que el alta ya devolvía, y `fechaHoraServidor` en la raíz. " +
           "**Errores:** todos traen `codigo`, legible por máquina (`DATOS_INVALIDOS`, `SALDO_NEGATIVO`, `VENTA_NO_ENCONTRADA`, `VENTA_NO_VINCULABLE`, `CANTIDAD_EXCEDE_VENTA`, `SIN_CAJA_ABIERTA`, `STOCK_INSUFICIENTE`); " +
           "producto o medio de pago inexistente es 404 con `DATOS_INVALIDOS`. " +

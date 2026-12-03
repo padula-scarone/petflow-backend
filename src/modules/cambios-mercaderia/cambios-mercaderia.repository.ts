@@ -1,7 +1,8 @@
-import type { Prisma } from "../../generated/prisma/client.js";
+import { Prisma } from "../../generated/prisma/client.js";
 import { SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { prisma } from "../../shared/prisma.js";
+import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import {
   crearErrorCambioYaAnulado,
   crearErrorSinCajaParaCambio,
@@ -71,9 +72,12 @@ export function construirCondicionCambiosActivos(
  * Usa el nivel de aislamiento predeterminado (READ COMMITTED), como el resto de las transacciones del sistema.
  * No toca `saldoActual` de la caja: el ingreso queda como `idCaja` + `saldoResultante`, igual que en las ventas.
  *
- * Deuda técnica: la cantidad máxima devolvible de una venta se lee y se valida sin guarda atómica.
- * Dos cambios simultáneos sobre el mismo ticket y producto pueden pasar los dos la validación y devolver,
- * en conjunto, más de lo vendido. El stock del entregado sí tiene guarda atómica.
+ * Concurrencia: con venta vinculada, lo primero es bloquear su fila (`SELECT ... FOR UPDATE`) y recién después leerla.
+ * Así este alta queda en fila con la anulación de esa venta (no se confirman las dos) y con otros cambios del mismo
+ * ticket (el segundo ve lo que devolvió el primero y no puede superar lo vendido). READ COMMITTED a propósito: cada
+ * sentencia posterior al bloqueo ve lo confirmado por quien tenía la fila antes.
+ * Orden de bloqueos, el mismo que la anulación de venta: primero la venta y después los productos por `idProducto`.
+ * La espera del bloqueo cuenta dentro del tiempo de la transacción: por eso usa `TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS`.
  * @param input Cuerpo validado del cambio más el usuario tomado del token.
  * @param calcular Cálculo de negocio, ejecutado dentro de la transacción con datos recién leídos.
  * @returns Los datos del cambio persistido y el cambio releído (detalle completo).
@@ -85,6 +89,19 @@ export async function registrarCambioAtomico(
   calcular: CalcularCambio,
 ): Promise<ResultadoAltaCambio> {
   return prisma.$transaction(async (transaccion) => {
+    // --- BLOQUEO DE LA VENTA ---
+    // Va antes de toda lectura: el estado de la venta y lo ya devuelto se leen recién con la fila tomada.
+    // Prisma no tiene FOR UPDATE: SQL crudo (Prisma.sql: el valor va como parámetro, nunca concatenado).
+    // Si la venta no existe no bloquea nada y el cálculo responde el 404 de siempre
+    if (input.idVentaOriginal !== undefined) {
+      await transaccion.$queryRaw(Prisma.sql`
+        SELECT id_venta
+        FROM ventas
+        WHERE id_venta = ${input.idVentaOriginal}
+        FOR UPDATE
+      `);
+    }
+
     // --- LECTURA ---
     const idsProductos = [...new Set([input.idProductoDevuelto, input.idProductoEntregado])];
     const productosLeidos = await transaccion.producto.findMany({
@@ -243,7 +260,7 @@ export async function registrarCambioAtomico(
       },
       detalle,
     };
-  });
+  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS });
 }
 
 // --- ANULACIÓN DE CAMBIO ---
