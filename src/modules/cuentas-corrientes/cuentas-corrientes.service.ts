@@ -229,6 +229,9 @@ export function calcularEstadoCuenta(idDeudor: number, leido: EstadoCuentaLeido,
       modalidadEntrega: fiado.modalidadEntrega,
       direccionEnvio: fiado.direccionEnvio,
       destinatarioEnvio: fiado.destinatarioEnvio,
+      fechaEntrega: fiado.fechaEntrega,
+      horaEntregaDesde: fiado.horaEntregaDesde,
+      horaEntregaHasta: fiado.horaEntregaHasta,
     };
   });
 
@@ -449,6 +452,9 @@ export function armarReciboCobro(idCobroDeudor: number, cobro: CobroLeido | null
         modalidadEntrega: fiado.modalidadEntrega,
         direccionEnvio: fiado.direccionEnvio,
         destinatarioEnvio: fiado.destinatarioEnvio,
+        fechaEntrega: fiado.fechaEntrega,
+        horaEntregaDesde: fiado.horaEntregaDesde,
+        horaEntregaHasta: fiado.horaEntregaHasta,
       }),
     ),
     pagos: cobro.pagos.map(
