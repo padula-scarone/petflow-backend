@@ -11,6 +11,7 @@ import {
   ID_MEDIO_PAGO_MAXIMO,
   MOTIVO_CAMBIO_LONGITUD_MAXIMA,
   registrarCambioSchema,
+  registrarReembolsoSchema,
 } from "../modules/cambios-mercaderia/cambios-mercaderia.schemas.js";
 import { CODIGOS_ERROR_COBRO } from "../modules/cuentas-corrientes/cuentas-corrientes.errors.js";
 import {
@@ -895,7 +896,9 @@ const propiedadesCambioDetalle = {
       subtotal: {
         type: "string",
         example: "58000.00",
-        description: "Crédito del devuelto. Con bolsa abierta, el de la fracción de bolsa devuelta. Texto con 2 decimales",
+        description:
+          "Crédito del devuelto. Con bolsa abierta, el de la fracción de bolsa devuelta. En un reembolso es el monto reembolsado (no es precio × cantidad: " +
+          "sale de lo pagado). Texto con 2 decimales",
       },
     },
     required: ["idProducto", "nombreProducto", "formatoVenta", "cantidadDevuelta", "esBolsaAbierta", "precioUnitario", "subtotal"],
@@ -917,7 +920,8 @@ const propiedadesCambioDetalle = {
   },
   articuloEntregado: {
     type: "object",
-    description: "Lo que sale: el artículo que se lleva el cliente",
+    nullable: true,
+    description: "Lo que sale: el artículo que se lleva el cliente. Nulo en un reembolso, que no entrega nada",
     properties: {
       idProducto: { type: "integer", example: 2 },
       nombreProducto: { type: "string", example: "Alimento balanceado perro adulto 20 kg", description: "Nombre vigente" },
@@ -928,13 +932,26 @@ const propiedadesCambioDetalle = {
     },
     required: ["idProducto", "nombreProducto", "formatoVenta", "cantidadEntregada", "precioUnitario", "subtotal"],
   },
-  valorDevuelto: { type: "string", example: "58000.00", description: "Crédito del producto devuelto (igual al subtotal del devuelto). Texto con 2 decimales" },
-  valorEntregado: { type: "string", example: "60000.00", description: "Valor de lo entregado (igual al subtotal del entregado). Texto con 2 decimales" },
-  saldoResultante: { type: "string", example: "2000.00", description: "Valor entregado menos valor devuelto: nunca negativo. Texto con 2 decimales" },
+  valorDevuelto: {
+    type: "string",
+    example: "58000.00",
+    description: "Crédito del producto devuelto (igual al subtotal del devuelto). En un reembolso es el monto reembolsado. Texto con 2 decimales",
+  },
+  valorEntregado: {
+    type: "string",
+    nullable: true,
+    example: "60000.00",
+    description: "Valor de lo entregado (igual al subtotal del entregado). Nulo en un reembolso. Texto con 2 decimales",
+  },
+  saldoResultante: {
+    type: "string",
+    example: "2000.00",
+    description: "Valor entregado menos valor devuelto: nunca negativo. En un reembolso es \"0.00\". Texto con 2 decimales",
+  },
   pagoSaldo: {
     type: "object",
     nullable: true,
-    description: "Cómo se cobró el saldo. Nulo si el cambio no tuvo saldo",
+    description: "Cómo se cobró el saldo. Nulo si el cambio no tuvo saldo y en un reembolso (ver `medioReembolso`)",
     properties: {
       idMedioPago: { type: "integer", example: 1 },
       nombreMedioPago: { type: "string", example: "Efectivo", description: "Nombre vigente" },
@@ -960,6 +977,27 @@ const propiedadesCambioDetalle = {
     },
     required: ["fechaHora", "usuario", "motivo"],
   },
+  tipo: {
+    type: "string",
+    enum: ["CAMBIO", "REEMBOLSO"],
+    description: "`REEMBOLSO`: se devolvió dinero y no se entregó nada. `CAMBIO`: se entregó otro producto",
+  },
+  montoReembolsado: {
+    type: "string",
+    nullable: true,
+    example: "4500.00",
+    description: "Dinero devuelto al cliente. Nulo si es un cambio. Texto con 2 decimales",
+  },
+  medioReembolso: {
+    type: "object",
+    nullable: true,
+    description: "Con qué medio se devolvió el dinero. Nulo si es un cambio",
+    properties: {
+      idMedioPago: { type: "integer", example: 1 },
+      nombreMedioPago: { type: "string", example: "Efectivo", description: "Nombre vigente" },
+    },
+    required: ["idMedioPago", "nombreMedioPago"],
+  },
 };
 
 /** Campos requeridos del cambio completo. */
@@ -979,6 +1017,9 @@ const requeridosCambioDetalle = [
   "pagoSaldo",
   "vendedor",
   "anulacion",
+  "tipo",
+  "montoReembolsado",
+  "medioReembolso",
 ];
 
 /** Respuesta exitosa de `POST /api/cambios-mercaderia` (ver `RegistrarCambioResponse`). */
@@ -1018,10 +1059,15 @@ const cambioRegistrado = {
           example: "14.500",
           description: "Unidades del producto ingresado, o kilos (el peso devuelto) si `esBolsaAbierta`. Texto con 3 decimales",
         },
-        idProductoEntregado: { type: "integer", example: 2 },
-        cantidadEntregada: { type: "string", example: "1.000", description: "Texto con 3 decimales" },
-        precioUnitarioEntregado: { type: "string", example: "60000.00", description: "Texto con 2 decimales" },
-        idMedioPago: { type: "integer", nullable: true, example: 1, description: "Nulo si el saldo es 0" },
+        idProductoEntregado: { type: "integer", nullable: true, example: 2, description: "Nulo en un reembolso" },
+        cantidadEntregada: { type: "string", nullable: true, example: "1.000", description: "Nulo en un reembolso. Texto con 3 decimales" },
+        precioUnitarioEntregado: { type: "string", nullable: true, example: "60000.00", description: "Nulo en un reembolso. Texto con 2 decimales" },
+        idMedioPago: {
+          type: "integer",
+          nullable: true,
+          example: 1,
+          description: "Medio del saldo cobrado o del reembolso. Nulo en un cambio con saldo 0",
+        },
       },
       required: [
         ...requeridosCambioDetalle,
@@ -1040,6 +1086,25 @@ const cambioRegistrado = {
     },
   },
   required: ["exito", "mensaje", "fechaHoraServidor", "cambio"],
+};
+
+/** Respuesta exitosa de `POST /api/cambios-mercaderia/reembolsos`: la misma forma que la del alta de un cambio. */
+const reembolsoRegistrado = {
+  ...cambioRegistrado,
+  properties: {
+    ...cambioRegistrado.properties,
+    mensaje: { type: "string", example: "Reembolso registrado y stock actualizado" },
+  },
+};
+
+/** Error de validación (400) del reembolso: mismo formato que el del cambio, con su mensaje. */
+const errorValidacionReembolso = {
+  ...errorValidacion,
+  properties: {
+    ...errorValidacion.properties,
+    mensaje: { type: "string", example: "Datos de reembolso inválidos" },
+    codigo: { type: "string", enum: ["DATOS_INVALIDOS"], example: "DATOS_INVALIDOS" },
+  },
 };
 
 // --- DETALLE DE UN CAMBIO ---
@@ -1135,7 +1200,7 @@ const cambioAnulado = {
     mensaje: {
       type: "string",
       example: "Cambio anulado, saldo revertido y stock repuesto",
-      description: "Sin saldo cobrado: \"Cambio anulado y stock repuesto\"",
+      description: "Sin saldo cobrado: \"Cambio anulado y stock repuesto\". De un reembolso: \"Reembolso anulado y stock revertido\"",
     },
     fechaHoraServidor: { type: "string", format: "date-time", description: "Hora del servidor al responder (ISO 8601)" },
     cambio: {
@@ -1195,13 +1260,20 @@ const historialCambiosConsultado = {
             example: "15.000",
             description: "Kilos que ingresaron al granel. Solo con `esBolsaAbierta`; nulo en caso contrario. Texto con 3 decimales",
           },
-          idProductoEntregado: { type: "integer", example: 2 },
-          nombreProductoEntregado: { type: "string", example: "Alimento balanceado perro adulto 20 kg", description: "Nombre vigente" },
-          formatoVentaProductoEntregado: { type: "string", enum: ["UNIDAD", "GRANEL"] },
-          cantidadEntregada: { type: "string", example: "1.000", description: "Texto con 3 decimales" },
-          saldoResultante: { type: "string", example: "500.00", description: "Texto con 2 decimales" },
-          idMedioPago: { type: "integer", nullable: true, example: 1, description: "Nulo si el saldo es 0" },
-          nombreMedioPago: { type: "string", nullable: true, example: "Efectivo", description: "Nombre vigente; nulo si el saldo es 0" },
+          idProductoEntregado: { type: "integer", nullable: true, example: 2, description: "Nulo en un reembolso" },
+          nombreProductoEntregado: {
+            type: "string",
+            nullable: true,
+            example: "Alimento balanceado perro adulto 20 kg",
+            description: "Nombre vigente; nulo en un reembolso",
+          },
+          formatoVentaProductoEntregado: { type: "string", nullable: true, enum: ["UNIDAD", "GRANEL"], description: "Nulo en un reembolso" },
+          cantidadEntregada: { type: "string", nullable: true, example: "1.000", description: "Nulo en un reembolso. Texto con 3 decimales" },
+          saldoResultante: { type: "string", example: "500.00", description: "En un reembolso es \"0.00\". Texto con 2 decimales" },
+          idMedioPago: { type: "integer", nullable: true, example: 1, description: "Medio del saldo o del reembolso. Nulo en un cambio con saldo 0" },
+          nombreMedioPago: { type: "string", nullable: true, example: "Efectivo", description: "Nombre vigente; nulo en un cambio con saldo 0" },
+          tipo: { type: "string", enum: ["CAMBIO", "REEMBOLSO"] },
+          montoReembolsado: { type: "string", nullable: true, example: "4500.00", description: "Nulo si es un cambio. Texto con 2 decimales" },
         },
         required: [
           "idCambio",
@@ -1223,6 +1295,8 @@ const historialCambiosConsultado = {
           "saldoResultante",
           "idMedioPago",
           "nombreMedioPago",
+          "tipo",
+          "montoReembolsado",
         ],
       },
     },
@@ -1252,7 +1326,7 @@ const descripcionesParametrosHistorialCambios: Record<string, string> = {
   estado: "Solo cambios en este estado. Sin este filtro se devuelven todos, incluidos los anulados.",
   vinculo:
     "`VINCULADO`: solo cambios con venta original. `DESVINCULADO`: solo cambios sin ella. Sin este filtro se devuelven ambos.",
-  idMedioPago: `Entero positivo (máximo ${ID_MEDIO_PAGO_MAXIMO}). Cambios cuyo saldo se cobró con este medio; los de saldo 0 no tienen medio y no coinciden.`,
+  idMedioPago: `Entero positivo (máximo ${ID_MEDIO_PAGO_MAXIMO}). Cambios cuyo saldo se cobró con este medio y reembolsos devueltos con él; los cambios de saldo 0 no tienen medio y no coinciden.`,
 };
 
 // Los parámetros se derivan del esquema Zod real (io "input" = lo que envía el cliente), así no se desactualizan
@@ -2583,6 +2657,7 @@ export const openapiDocument = {
         summary: "Consultar el historial de cambios de mercadería (paginado, con filtros)",
         description:
           "Alimenta la grilla del historial de cambios. Orden fijo: fecha descendente con desempate por id descendente. " +
+          "Incluye los reembolsos (`tipo` `REEMBOLSO`), con los datos del producto entregado en nulo. " +
           "Los filtros son opcionales y se combinan con AND. Una página fuera de rango devuelve 200 con lista vacía. " +
           "Los nombres de producto y de medio de pago son los vigentes. No incluye precios unitarios ni costos. " +
           "`fechaHoraLimiteModificacion` es la fecha del cambio más la ventana de anulación (15 minutos) y es nulo en los anulados; " +
@@ -2622,7 +2697,7 @@ export const openapiDocument = {
           "`precio de la bolsa × (pesoDevuelto ÷ peso unitario)`, con Decimal exacto y un solo redondeo a 2 decimales (la mitad hacia arriba). " +
           "Ejemplo: bolsa de 15 kg a 60000 que vuelve con 14,5 kg → crédito 58000; si el cliente se lleva otra de 60000, el saldo es 2000. " +
           "**Saldo:** entregado menos devuelto, calculado por el servidor. " +
-          "Negativo es 400 (no hay reembolsos); 0 deja `idMedioPago`, `montoRecibido` y vuelto nulos e ignora los del body; mayor a 0 exige `idMedioPago` de un medio activo, " +
+          "Negativo es 400 (un cambio no devuelve dinero; para eso está `POST /api/cambios-mercaderia/reembolsos`); 0 deja `idMedioPago`, `montoRecibido` y vuelto nulos e ignora los del body; mayor a 0 exige `idMedioPago` de un medio activo, " +
           "sin recargo ni descuento. **Efectivo:** `montoRecibido` solo se admite con un medio en efectivo y saldo mayor que 0 (con otro medio es 400) y debe ser mayor o igual al saldo; " +
           "el servidor calcula el `vuelto` (recibido − saldo). Mismas reglas y mensajes que el cobro de una venta. El `vuelto` no viaja en el body. " +
           "El ingreso queda en la última caja abierta (`idCaja` + `saldoResultante`); no se modifica el saldo de la caja. " +
@@ -2672,18 +2747,76 @@ export const openapiDocument = {
         },
       },
     },
+    "/api/cambios-mercaderia/reembolsos": {
+      post: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Registrar una devolución con reembolso del dinero",
+        description:
+          "El cliente devuelve un producto de una venta, no se lleva nada y recibe el dinero. En una transacción ingresa el stock devuelto " +
+          "(no descuenta ningún producto) y crea el registro en la última caja abierta (`idCaja` + `montoReembolsado`); no modifica el saldo de la caja. " +
+          "El usuario es el del token. No viajan el monto ni el producto entregado: si llegan se descartan sin error. " +
+          "**Entrada:** `idVentaOriginal` e `idMedioPago` son obligatorios (cualquier medio activo, aunque no sea el de la venta; su recargo o descuento no se aplica); " +
+          "`motivoCambio` es obligatorio; `cantidadDevuelta`, `esBolsaAbierta` y `pesoDevuelto` funcionan como en el cambio. " +
+          "**Venta:** debe estar `COMPLETADA` y no haber sido fiada (409 `VENTA_NO_VINCULABLE` si está anulada, pendiente de pago o fue fiada; " +
+          "es fiada si tiene deudor, `clienteReferencia` o cobros de deudor). El producto debe figurar en sus detalles (400) y la cantidad no puede superar " +
+          "lo vendido menos lo ya devuelto en cambios y reembolsos activos (409 `CANTIDAD_EXCEDE_VENTA`). Sin plazo para devolver. " +
+          "**Monto:** `pagado × (subtotal del producto ÷ subtotal de la venta) × (unidades devueltas ÷ unidades vendidas)`, donde `pagado` es la suma de los " +
+          "montos finales de los pagos (incluye descuento manual y recargo o descuento del medio). Con bolsa abierta las unidades son `peso devuelto ÷ peso unitario`. " +
+          "Un solo redondeo a 2 decimales. La suma de reembolsos activos de una venta nunca supera lo pagado; si no queda nada, 409 `SIN_MONTO_REEMBOLSABLE`. " +
+          "Ejemplo: dos productos de 5000 pagados 9000, devolver uno reembolsa 4500. " +
+          "**Después:** cuenta como cantidad ya devuelta del ticket y bloquea la anulación de la venta. Se anula con `POST /api/cambios-mercaderia/{idCambio}/anulacion` " +
+          "(15 minutos, motivo y caja abierta). " +
+          "Orden de evaluación: 400 (formato), 404 (producto, venta), 400 (cantidad, bolsa abierta y peso), 409 (estado de la venta, fiada), 400 (producto ausente), " +
+          "409 (cantidad, monto), medio de pago (404, 400), 409 (sin caja abierta). Ante cualquier fallo no queda nada escrito. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE).",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              // `io: "input"` describe lo que el cliente envía, no el resultado ya transformado
+              schema: z.toJSONSchema(registrarReembolsoSchema, { io: "input", target: "draft-7" }),
+            },
+          },
+        },
+        responses: {
+          "201": {
+            description: "Reembolso registrado. `cambio` tiene la forma del alta de un cambio, con `tipo` REEMBOLSO y lo entregado en nulo",
+            content: { "application/json": { schema: reembolsoRegistrado } },
+          },
+          "400": {
+            description:
+              "Body inválido (incluidos `idVentaOriginal`, `idMedioPago` o `motivoCambio` ausentes), cantidad con decimales en un producto por unidad, " +
+              "bolsa abierta no admitida, peso mayor al nominal, producto ausente en el ticket o medio de pago inactivo (`DATOS_INVALIDOS`)",
+            content: { "application/json": { schema: { oneOf: [errorValidacionReembolso, errorNegocioCambio] } } },
+          },
+          "404": {
+            description: "Producto o medio de pago inexistente (`DATOS_INVALIDOS`), o venta inexistente (`VENTA_NO_ENCONTRADA`)",
+            content: { "application/json": { schema: errorNegocioCambio } },
+          },
+          "409": {
+            description:
+              "Venta anulada, pendiente de pago o fiada (`VENTA_NO_VINCULABLE`), cantidad mayor a la disponible (`CANTIDAD_EXCEDE_VENTA`), " +
+              "sin monto para devolver (`SIN_MONTO_REEMBOLSABLE`) o sin caja abierta (`SIN_CAJA_ABIERTA`)",
+            content: { "application/json": { schema: errorNegocioCambio } },
+          },
+          ...respuestasProteccion,
+        },
+      },
+    },
     "/api/cambios-mercaderia/{idCambio}": {
       get: {
         tags: ["Ventas"],
         security: [{ bearerAuth: [] }],
         summary: "Consultar un cambio de mercadería (detalle)",
         description:
-          "Detalle de un cambio, en cualquier estado. Trae la venta vinculada (nula si es desvinculado) con sus datos de envío (`modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio`: " +
+          "Detalle de un cambio o reembolso, en cualquier estado. En un reembolso `articuloEntregado`, `valorEntregado` y `pagoSaldo` son nulos, " +
+          "`valorDevuelto` es el monto reembolsado y `medioReembolso` dice con qué se devolvió. Trae la venta vinculada (nula si es desvinculado) con sus datos de envío (`modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio`: " +
           "los mismos nombres y formato que `GET /api/ventas/{idVenta}`; la dirección y el destinatario son nulos con retiro o si no se cargaron), el artículo devuelto y el entregado con su precio unitario y subtotal, " +
           "el producto que recibió el stock (el devuelto, o el granel si fue bolsa abierta; con la cantidad solo si fue bolsa abierta), " +
           "los valores (`valorDevuelto`, `valorEntregado` y `saldoResultante`), el pago del saldo (`pagoSaldo`: medio, `montoRecibido` y `vuelto`; nulo si no hubo saldo), el vendedor y `anulacion` " +
           "(fecha, usuario y motivo; nula mientras el cambio no esté anulado). `motivoCambio` es nulo en los cambios anteriores a que se registrara, y también lo son `montoRecibido` y `vuelto`. " +
-          "El crédito del devuelto sale de restar el saldo al valor de lo entregado, así que es exacto aunque el peso del producto cambie después. " +
+          "En un cambio, el crédito del devuelto sale de restar el saldo al valor de lo entregado, así que es exacto aunque el peso del producto cambie después. " +
           "Los nombres son los vigentes. `fechaHoraLimiteModificacion` es la fecha del cambio más 15 minutos (nula si está ANULADO) y la raíz trae `fechaHoraServidor` para evaluarla con la hora del servidor. " +
           "Las lecturas salen de la misma foto de la base. Solo lectura: no modifica stock, caja ni estado. " +
           "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
@@ -2715,8 +2848,9 @@ export const openapiDocument = {
           "el reloj es el del servidor, tomado dentro de la transacción. Es una baja lógica: el cambio pasa a `ANULADO` y no se borra ni se edita ningún pago, precio ni cantidad. " +
           "En la misma transacción revierte el stock: repone al producto entregado la cantidad entregada y descuenta al producto que recibió el stock lo que ingresó " +
           "(unidades, o los kilos del granel si fue bolsa abierta; el descuento tiene guarda, y si el stock ya no alcanza —por ejemplo el granel ya se vendió— responde 409 y no queda nada escrito). " +
-          "Un cambio que cobró saldo (mayor a 0) exige alguna caja abierta (409 si no hay; cualquiera, no hace falta la del cambio); con saldo 0 no se exige. " +
-          "No se modifica el saldo de la caja: el saldo del cambio deja de contar por su estado. " +
+          "Un reembolso, o un cambio que cobró saldo (mayor a 0), exige alguna caja abierta (409 si no hay; cualquiera, no hace falta la del cambio); un cambio con saldo 0 no la exige. " +
+          "Anular un reembolso solo descuenta el stock que había ingresado (no hay producto entregado que reponer). " +
+          "No se modifica el saldo de la caja: el saldo o el monto reembolsado dejan de contar por el estado. " +
           "El body exige `motivo` (texto de 1 a 200 caracteres, recortado): vale tanto para la baja como para la edición. " +
           "La anulación deja auditoría en el mismo UPDATE que cambia el estado: quién (el usuario del token, no el vendedor original), " +
           "cuándo (reloj del servidor) y por qué; un `idUsuario` en el body se ignora. " +
@@ -2764,7 +2898,7 @@ export const openapiDocument = {
           },
           "409": {
             description:
-              "El cambio ya está ANULADO o lo anuló otra operación a la vez (`CAMBIO_YA_ANULADO`); tuvo saldo cobrado y no hay ninguna caja abierta (`SIN_CAJA_ABIERTA`); " +
+              "El cambio ya está ANULADO o lo anuló otra operación a la vez (`CAMBIO_YA_ANULADO`); es un reembolso o tuvo saldo cobrado y no hay ninguna caja abierta (`SIN_CAJA_ABIERTA`); " +
               "o no alcanza el stock para revertirlo (`STOCK_INSUFICIENTE_PARA_REVERTIR`)",
             content: { "application/json": { schema: errorNegocioCambio } },
           },
