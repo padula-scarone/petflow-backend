@@ -241,6 +241,38 @@ const destinatarioEnvio = {
 };
 
 /**
+ * Fecha y horario en que el cliente quiere recibir el envío, en las respuestas (ver `FechaHorarioEntrega`). Los usan el alta,
+ * el detalle y, a través de `datosEnvioVenta`, los fiados y la venta vinculada a un cambio. No van en el historial.
+ */
+const fechaHorarioEntrega = {
+  fechaEntrega: {
+    type: "string",
+    format: "date",
+    nullable: true,
+    example: "2026-12-15",
+    description:
+      "Fecha (`AAAA-MM-DD`, sin hora) en que el cliente quiere recibir el envío. Nula con RETIRO y en las ventas anteriores a que se registrara",
+  },
+  horaEntregaDesde: {
+    type: "string",
+    nullable: true,
+    pattern: "^([01]\\d|2[0-3]):[0-5]\\d$",
+    example: "09:00",
+    description: "Hora (`HH:MM`) desde la que se puede entregar. Nula si no se indicó, con RETIRO y en las ventas anteriores",
+  },
+  horaEntregaHasta: {
+    type: "string",
+    nullable: true,
+    pattern: "^([01]\\d|2[0-3]):[0-5]\\d$",
+    example: "13:00",
+    description: "Hora (`HH:MM`) hasta la que se puede entregar. Nula si no se indicó, con RETIRO y en las ventas anteriores",
+  },
+};
+
+/** Campos requeridos de `fechaHorarioEntrega`: las claves vienen siempre, con `null` si no aplican. */
+const requeridosFechaHorarioEntrega = ["fechaEntrega", "horaEntregaDesde", "horaEntregaHasta"];
+
+/**
  * Datos de envío de una venta tal como los muestran las lecturas que traen una venta dentro de otro recurso: los fiados de la
  * ficha del deudor, los fiados de un recibo de cobro y la venta vinculada a un cambio (ver `DatosEnvioVenta`). Mismos nombres,
  * tipos y valores nulos que `GET /api/ventas/{idVenta}`. Se agregan al final de cada objeto, después de sus campos de siempre.
@@ -253,10 +285,11 @@ const datosEnvioVenta = {
   },
   direccionEnvio,
   destinatarioEnvio,
+  ...fechaHorarioEntrega,
 };
 
 /** Campos requeridos de `datosEnvioVenta`: siempre vienen (con `null` si no aplican), igual que en el detalle de la venta. */
-const requeridosDatosEnvioVenta = ["modalidadEntrega", "direccionEnvio", "destinatarioEnvio"];
+const requeridosDatosEnvioVenta = ["modalidadEntrega", "direccionEnvio", "destinatarioEnvio", ...requeridosFechaHorarioEntrega];
 
 /** Respuesta exitosa de `POST /api/ventas` (ver `RegistrarVentaResponse`). */
 const ventaRegistrada = {
@@ -319,6 +352,8 @@ const ventaRegistrada = {
           ...destinatarioEnvio,
           description: `${destinatarioEnvio.description}. Es el texto que quedó guardado, ya recortado (releído de la base)`,
         },
+        // Releídos de la base, igual que los anteriores
+        ...fechaHorarioEntrega,
       },
       // numeroComprobante nunca es nulo: se emite siempre, incluso en un fiado
       required: [
@@ -332,6 +367,7 @@ const ventaRegistrada = {
         "fechaEstimadaPago",
         "direccionEnvio",
         "destinatarioEnvio",
+        ...requeridosFechaHorarioEntrega,
       ],
     },
   },
@@ -516,6 +552,7 @@ const ventaConsultada = {
         modalidadEntrega: { type: "string", enum: ["RETIRO", "ENVIO"] },
         direccionEnvio,
         destinatarioEnvio,
+        ...fechaHorarioEntrega,
         clienteReferencia: {
           type: "string",
           nullable: true,
@@ -639,6 +676,7 @@ const ventaConsultada = {
         "modalidadEntrega",
         "direccionEnvio",
         "destinatarioEnvio",
+        ...requeridosFechaHorarioEntrega,
         "clienteReferencia",
         "deudor",
         "fechaEstimadaPago",
@@ -862,7 +900,7 @@ const propiedadesCambioDetalle = {
     type: "object",
     nullable: true,
     description:
-      "Venta original, con sus datos de envío (`modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio`, con el mismo formato que `GET /api/ventas/{idVenta}`). " +
+      "Venta original, con sus datos de envío (`modalidadEntrega`, `direccionEnvio`, `destinatarioEnvio`, `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, con el mismo formato que `GET /api/ventas/{idVenta}`). " +
       "Nulo si el cambio es desvinculado",
     properties: {
       idVenta: { type: "integer", example: 42 },
@@ -2135,6 +2173,35 @@ const cuerpoAltaVenta = {
         "Nombre de quien recibe el pedido (se recorta; de 1 a 100 caracteres). Opcional con `modalidadEntrega` ENVIO; " +
         "no se admite con RETIRO (400 si viene). Vacío o de solo espacios es 400. Los mensajes de error nunca repiten su valor",
     },
+    fechaEntrega: {
+      type: "string",
+      format: "date",
+      pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+      nullable: true,
+      example: "2026-12-15",
+      description:
+        "Fecha `AAAA-MM-DD` (que exista en el calendario) en que el cliente quiere recibir el envío. Obligatoria con `modalidadEntrega` " +
+        "ENVIO y no se admite con RETIRO (400 en ambos casos). No puede ser anterior a hoy en hora de Argentina (hoy sí vale). " +
+        "Omitida equivale a nula; el texto vacío es 400",
+    },
+    horaEntregaDesde: {
+      type: "string",
+      pattern: "^([01]\\d|2[0-3]):[0-5]\\d$",
+      nullable: true,
+      example: "09:00",
+      description:
+        "Opcional con ENVIO e independiente de `horaEntregaHasta`; no se admite con RETIRO. De 00:00 a 23:59. " +
+        "Omitida equivale a nula; el texto vacío es 400",
+    },
+    horaEntregaHasta: {
+      type: "string",
+      pattern: "^([01]\\d|2[0-3]):[0-5]\\d$",
+      nullable: true,
+      example: "13:00",
+      description:
+        "Opcional con ENVIO; no se admite con RETIRO. De 00:00 a 23:59 y no anterior a `horaEntregaDesde` (iguales sí). " +
+        "Sin ninguna hora se entiende todo el día. Omitida equivale a nula; el texto vacío es 400",
+    },
   },
 };
 
@@ -2326,6 +2393,8 @@ export const openapiDocument = {
           "`direccionEnvio` (1 a 200 caracteres) es obligatoria con `modalidadEntrega` ENVIO y no se admite con RETIRO; la respuesta la devuelve tal como quedó guardada (`null` con retiro) " +
           "y `GET /api/ventas/{idVenta}` también. No va en el historial y no se repite en los mensajes de error (dato personal). " +
           "`destinatarioEnvio` (1 a 100 caracteres, quien recibe el pedido) es opcional con ENVIO y no se admite con RETIRO; se devuelve igual que la dirección (`null` si no se indicó) y con el mismo trato. " +
+          "`fechaEntrega` (`AAAA-MM-DD`) es obligatoria con ENVIO y no puede ser anterior a hoy en hora de Argentina; `horaEntregaDesde` y `horaEntregaHasta` (`HH:MM`) son opcionales " +
+          "y `desde` no puede ser posterior a `hasta`. Con RETIRO no se admite ninguno de los tres. La respuesta los devuelve tal como quedaron guardados (`null` si no hay). " +
           "Descuenta stock y congela precio y costo de cada ítem. Los cobros se asocian a la última caja abierta. " +
           "Toda venta, cobrada o fiado, devuelve su `numeroComprobante` (ticket de pago o ticket de deuda). " +
           "El vendedor es el usuario del token: un `idUsuario` en el body se ignora sin error. " +
@@ -2353,6 +2422,8 @@ export const openapiDocument = {
               "fiado sin `idDeudor`, venta de contado con `idDeudor` o con `fechaEstimadaPago` no nula, `fechaEstimadaPago` con formato inválido o anterior a hoy, " +
               "envío sin `direccionEnvio`, retiro con `direccionEnvio` o dirección vacía o de más de 200 caracteres, " +
               "retiro con `destinatarioEnvio` o destinatario vacío o de más de 100 caracteres, " +
+              "envío sin `fechaEntrega`, `fechaEntrega` mal formada, inexistente o anterior a hoy, hora que no sea `HH:MM`, " +
+              "`horaEntregaDesde` posterior a `horaEntregaHasta`, retiro con fecha u horario de entrega, " +
               "`montoRecibido` menor al monto final o en un medio que no es efectivo)",
             content: {
               "application/json": { schema: { oneOf: [errorValidacion, errorNegocio] } },
@@ -2386,6 +2457,7 @@ export const openapiDocument = {
           "(que conservan `clienteReferencia`, obsoleto y solo lectura). " +
           "Devuelve `direccionEnvio`, nula con retiro y en las ventas anteriores a que se registrara (el historial no la trae). " +
           "Devuelve `destinatarioEnvio`, nulo con retiro, si no se indicó y en las ventas anteriores (el historial tampoco lo trae). " +
+          "Devuelve `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos con retiro y en las ventas anteriores; las horas también si no se indicaron (el historial no los trae). " +
           "Devuelve `anulacion` (fecha, motivo y usuario que anuló), nula si la venta no está ANULADA o se anuló antes de que se registrara la auditoría. " +
           "Devuelve `fechaHoraServidor` en la raíz, `venta.fechaHoraLimiteModificacion` (nula si está ANULADA) y, por ítem, `cantidadYaDevuelta`. " +
           "Solo lectura: no modifica stock, caja ni estado. Cualquier rol autorizado ve cualquier venta " +
@@ -2610,7 +2682,7 @@ export const openapiDocument = {
           "Un artículo entra (`idProductoDevuelto`) y otro sale (`idProductoEntregado`). Con `idVentaOriginal` el cambio queda vinculado a un ticket; sin él es un cambio aislado. " +
           "Ingresa el stock del devuelto, descuenta el del entregado y registra el cambio en una única transacción. " +
           "El usuario es el del token: un `idUsuario` en el body se ignora sin error. " +
-          "La respuesta trae el mismo cambio completo que el detalle: con ticket vinculado, `ventaVinculada` incluye los datos de envío de esa venta (`modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio`). " +
+          "La respuesta trae el mismo cambio completo que el detalle: con ticket vinculado, `ventaVinculada` incluye los datos de envío de esa venta (`modalidadEntrega`, `direccionEnvio`, `destinatarioEnvio`, `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`). " +
           `Las cantidades admiten hasta 3 decimales y no pueden superar ${CANTIDAD_MAXIMA}; un producto por unidad exige cantidad entera. ` +
           `**Motivo:** \`motivoCambio\` es obligatorio: texto de 1 a ${MOTIVO_CAMBIO_LONGITUD_MAXIMA} caracteres tras recortar los espacios de los extremos (el front arma el texto a partir del motivo elegido). ` +
           "**Bolsa abierta (`esBolsaAbierta`):** solo si el devuelto es por unidad y tiene un producto a granel activo asociado y un peso unitario cargado " +
@@ -2678,7 +2750,7 @@ export const openapiDocument = {
         security: [{ bearerAuth: [] }],
         summary: "Consultar un cambio de mercadería (detalle)",
         description:
-          "Detalle de un cambio, en cualquier estado. Trae la venta vinculada (nula si es desvinculado) con sus datos de envío (`modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio`: " +
+          "Detalle de un cambio, en cualquier estado. Trae la venta vinculada (nula si es desvinculado) con sus datos de envío (`modalidadEntrega`, `direccionEnvio`, `destinatarioEnvio`, `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`: " +
           "los mismos nombres y formato que `GET /api/ventas/{idVenta}`; la dirección y el destinatario son nulos con retiro o si no se cargaron), el artículo devuelto y el entregado con su precio unitario y subtotal, " +
           "el producto que recibió el stock (el devuelto, o el granel si fue bolsa abierta; con la cantidad solo si fue bolsa abierta), " +
           "los valores (`valorDevuelto`, `valorEntregado` y `saldoResultante`), el pago del saldo (`pagoSaldo`: medio, `montoRecibido` y `vuelto`; nulo si no hubo saldo), el vendedor y `anulacion` " +
@@ -2910,7 +2982,7 @@ export const openapiDocument = {
         description:
           "Devuelve el recibo de un cobro ya registrado: `numeroRecibo` y `fechaHora`, el deudor (id y nombre, sin DNI ni teléfono), " +
           "el usuario que cobró, los fiados cubiertos (`idVenta`, `numeroComprobante`, lo aplicado a cada uno y los datos de envío de su venta: " +
-          "`modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio`, nulos la dirección y el destinatario con retiro o si no se cargaron), los pagos " +
+          "`modalidadEntrega`, `direccionEnvio`, `destinatarioEnvio`, `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos todos menos la modalidad con retiro o si no se cargaron), los pagos " +
           "(medio, monto base, recargo o descuento, monto final, y monto recibido y vuelto si es efectivo) y el `totalCobrado` (suma de los montos finales). " +
           "El `idCobroDeudor` sale de `pagos[]` de la ficha del deudor o del 201 del cobro. " +
           "Los importes salen tal como se guardaron y en texto con 2 decimales. Solo lectura. " +
@@ -2946,7 +3018,7 @@ export const openapiDocument = {
           "Cada fiado trae `fechaEstimadaPago` (`AAAA-MM-DD` o `null`) y `vencido`, calculado al consultar (no se guarda): " +
           "`true` si tiene fecha, es anterior a hoy en hora de Argentina y todavía falta pagar algo. La fecha es solo informativa y no cambia el saldo ni el orden. " +
           "Cada fiado trae `pagos[]`: los cobros aplicados a ese fiado (`idCobroDeudor`, `numeroRecibo`, `fechaHora` y `monto`, que es lo aplicado a ESE fiado), por fecha ascendente; la suma de sus montos es `yaPagado`. " +
-          "Cada fiado trae además `modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio` (los mismos nombres y formato que `GET /api/ventas/{idVenta}`; la dirección y el destinatario son nulos con retiro o si no se cargaron). " +
+          "Cada fiado trae además `modalidadEntrega`, `direccionEnvio`, `destinatarioEnvio`, `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta` (los mismos nombres y formato que `GET /api/ventas/{idVenta}`; todos menos la modalidad son nulos con retiro o si no se cargaron). " +
           "Solo lectura. Requiere sesión; pueden usarlo los tres roles (VENDEDOR, GESTOR_COMERCIAL y GERENTE) y no exige caja abierta.",
         parameters: [parametroIdDeudorEstadoCuenta],
         responses: {

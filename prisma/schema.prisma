@@ -202,6 +202,14 @@ model Venta {
   // Nombre de quien recibe el pedido. Opcional con ENVIO y nulo en RETIRO y en las ventas anteriores. Dato personal: mismo
   // trato que la direccion (no va al historial, ni a mensajes de error, ni a logs)
   destinatarioEnvio String?          @map("destinatario_envio") @db.VarChar(100)
+  // Fecha (sin hora) en que el cliente quiere recibir el envio. Obligatoria (a nivel de aplicacion) con ENVIO; nula en RETIRO
+  // y en las ventas anteriores. Columna date: se escribe y se lee como medianoche UTC
+  fechaEntrega      DateTime?        @map("fecha_entrega") @db.Date
+  // Franja en que el cliente quiere recibir el envio; cada extremo es opcional y nulo significa "sin limite".
+  // Columnas time sin huso: Prisma las maneja como un instante del 1970-01-01 y solo valen sus partes UTC.
+  // La anotacion @db.Time es la que hace que el adaptador escriba la hora y no una fecha completa
+  horaEntregaDesde  DateTime?        @map("hora_entrega_desde") @db.Time(0)
+  horaEntregaHasta  DateTime?        @map("hora_entrega_hasta") @db.Time(0)
   // Obsoleto: texto libre de las ventas anteriores al vinculo con deudores. Ya no se escribe; se conserva solo para leerlo
   clienteReferencia String?          @map("cliente_referencia") @db.VarChar(100)
   // Deudor del fiado. Nulo en las ventas de contado y en las anteriores al vinculo (obligatorio solo en el alta de un fiado, lo valida el esquema)
