@@ -130,7 +130,7 @@ export type RegistrarVentaResponse = {
     fechaEstimadaPago: string | null;
     /** Dirección de envío tal como quedó guardada (ya recortada). Nula con retiro. Dato personal: no se repite en errores ni en logs. */
     direccionEnvio: string | null;
-    /** Destinatario del envío tal como quedó guardado (ya recortado). Nulo con retiro o si no se indicó. Dato personal. */
+    /** Destinatario del envío tal como quedó guardado (ya recortado). Nulo con retiro. Dato personal. */
     destinatarioEnvio: string | null;
     // Suma `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta` tal como quedaron guardadas
   } & FechaHorarioEntrega;
@@ -314,7 +314,7 @@ export type VentaDetallada = {
   fechaEstimadaPago: string | null;
   /** Dirección de envío; nula con retiro y en las ventas anteriores a que se registrara. */
   direccionEnvio: string | null;
-  /** Destinatario del envío; nulo con retiro, si no se indicó y en las ventas anteriores a que se registrara. */
+  /** Destinatario del envío; nulo con retiro. También puede serlo en las ventas anteriores a que se exigiera. */
   destinatarioEnvio: string | null;
   vendedor: VendedorVenta;
   subtotalBrutoCentavos: number;
@@ -388,7 +388,7 @@ export type VentaConsultada = {
   fechaEstimadaPago: string | null;
   /** Dirección de envío, o `null` con retiro y en las ventas anteriores. No viaja en el historial (dato personal). */
   direccionEnvio: string | null;
-  /** Destinatario del envío, o `null` con retiro, si no se indicó y en las ventas anteriores. No viaja en el historial (dato personal). */
+  /** Destinatario del envío, o `null` con retiro (también en ventas anteriores a que se exigiera). No viaja en el historial (dato personal). */
   destinatarioEnvio: string | null;
   vendedor: VendedorVenta;
   /** Montos como texto con 2 decimales. */

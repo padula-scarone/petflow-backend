@@ -512,7 +512,7 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
     modalidadEntrega: venta.modalidadEntrega,
     // Nula con retiro y en las ventas anteriores; el historial (`convertirFilaHistorial`) no la devuelve a propósito
     direccionEnvio: venta.direccionEnvio,
-    // Igual que la dirección: nulo con retiro, si no se indicó y en las ventas anteriores; tampoco va en el historial
+    // Nulo con retiro y, a veces, en ventas anteriores a que se exigiera. Como la dirección, no va en el historial
     destinatarioEnvio: venta.destinatarioEnvio,
     // Mismo criterio: nulas con retiro y en las ventas anteriores, y fuera del historial
     fechaEntrega: venta.fechaEntrega,
