@@ -237,7 +237,7 @@ const destinatarioEnvio = {
   maxLength: 100,
   example: "María Gómez",
   description:
-    "Nombre de quien recibe el pedido. Es opcional con `modalidadEntrega` ENVIO: nulo si no se indicó, con RETIRO y en las ventas anteriores a que se registrara. " +
+    "Nombre de quien recibe el pedido. Obligatorio al registrar con `modalidadEntrega` ENVIO; nulo con RETIRO y también puede serlo en las ventas anteriores a que se exigiera. " +
     "Dato personal: no se devuelve en el historial ni se repite en mensajes de error",
 };
 
@@ -2240,12 +2240,12 @@ const cuerpoAltaVenta = {
         "Dirección de envío (se recorta; de 1 a 200 caracteres). Obligatoria si `modalidadEntrega` es ENVIO (400 si falta) " +
         "y no se admite con RETIRO (400 si viene). Los mensajes de error nunca repiten su valor",
     },
-    // Igual que la dirección: Zod aporta el tipo y los largos; se suma la regla cruzada con la modalidad (opcional con ENVIO)
+    // Igual que la dirección: Zod aporta el tipo y los largos; se suma la regla cruzada con la modalidad, que Zod no expresa en el campo
     destinatarioEnvio: {
       ...((esquemaAltaVenta.properties ?? {}).destinatarioEnvio as object),
       description:
-        "Nombre de quien recibe el pedido (se recorta; de 1 a 100 caracteres). Opcional con `modalidadEntrega` ENVIO; " +
-        "no se admite con RETIRO (400 si viene). Vacío o de solo espacios es 400. Los mensajes de error nunca repiten su valor",
+        "Nombre de quien recibe el pedido (se recorta; de 1 a 100 caracteres). Obligatorio si `modalidadEntrega` es ENVIO (400 si falta) " +
+        "y no se admite con RETIRO (400 si viene). Vacío o de solo espacios es 400. Los mensajes de error nunca repiten su valor",
     },
     fechaEntrega: {
       type: "string",
@@ -2466,7 +2466,7 @@ export const openapiDocument = {
           "`clienteReferencia` ya no forma parte del contrato: si llega se descarta sin error y no se guarda. " +
           "`direccionEnvio` (1 a 200 caracteres) es obligatoria con `modalidadEntrega` ENVIO y no se admite con RETIRO; la respuesta la devuelve tal como quedó guardada (`null` con retiro) " +
           "y `GET /api/ventas/{idVenta}` también. No va en el historial y no se repite en los mensajes de error (dato personal). " +
-          "`destinatarioEnvio` (1 a 100 caracteres, quien recibe el pedido) es opcional con ENVIO y no se admite con RETIRO; se devuelve igual que la dirección (`null` si no se indicó) y con el mismo trato. " +
+          "`destinatarioEnvio` (1 a 100 caracteres, quien recibe el pedido) es obligatorio con ENVIO y no se admite con RETIRO; se devuelve igual que la dirección (`null` con retiro) y con el mismo trato. " +
           "`fechaEntrega` (`AAAA-MM-DD`) es obligatoria con ENVIO y no puede ser anterior a hoy en hora de Argentina; `horaEntregaDesde` y `horaEntregaHasta` (`HH:MM`) son opcionales " +
           "y `desde` no puede ser posterior a `hasta`. Con RETIRO no se admite ninguno de los tres. La respuesta los devuelve tal como quedaron guardados (`null` si no hay). " +
           "Descuenta stock y congela precio y costo de cada ítem. Los cobros se asocian a la última caja abierta. " +
@@ -2495,7 +2495,7 @@ export const openapiDocument = {
               "Body inválido o regla de negocio incumplida (stock, montos, producto inactivo, descuento sin motivo o motivo sin descuento, " +
               "fiado sin `idDeudor`, venta de contado con `idDeudor` o con `fechaEstimadaPago` no nula, `fechaEstimadaPago` con formato inválido o anterior a hoy, " +
               "envío sin `direccionEnvio`, retiro con `direccionEnvio` o dirección vacía o de más de 200 caracteres, " +
-              "retiro con `destinatarioEnvio` o destinatario vacío o de más de 100 caracteres, " +
+              "envío sin `destinatarioEnvio`, retiro con `destinatarioEnvio` o destinatario vacío o de más de 100 caracteres, " +
               "envío sin `fechaEntrega`, `fechaEntrega` mal formada, inexistente o anterior a hoy, hora que no sea `HH:MM`, " +
               "`horaEntregaDesde` posterior a `horaEntregaHasta`, retiro con fecha u horario de entrega, " +
               "`montoRecibido` menor al monto final o en un medio que no es efectivo)",
@@ -2530,7 +2530,7 @@ export const openapiDocument = {
           "Devuelve `deudor` con sus cuatro datos, nulo en una venta de contado y en las anteriores al vínculo con deudores " +
           "(que conservan `clienteReferencia`, obsoleto y solo lectura). " +
           "Devuelve `direccionEnvio`, nula con retiro y en las ventas anteriores a que se registrara (el historial no la trae). " +
-          "Devuelve `destinatarioEnvio`, nulo con retiro, si no se indicó y en las ventas anteriores (el historial tampoco lo trae). " +
+          "Devuelve `destinatarioEnvio`, nulo con retiro y, a veces, en las ventas anteriores a que se exigiera (el historial tampoco lo trae). " +
           "Devuelve `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos con retiro y en las ventas anteriores; las horas también si no se indicaron (el historial no los trae). " +
           "Devuelve `anulacion` (fecha, motivo y usuario que anuló), nula si la venta no está ANULADA o se anuló antes de que se registrara la auditoría. " +
           "Devuelve `fechaHoraServidor` en la raíz, `venta.fechaHoraLimiteModificacion` (nula si está ANULADA) y, por ítem, `cantidadYaDevuelta`. " +
