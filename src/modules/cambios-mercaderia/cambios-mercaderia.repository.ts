@@ -295,6 +295,7 @@ export async function anularCambioAtomico(
         estado: true,
         fechaHora: true,
         saldoResultante: true,
+        montoReembolsado: true,
         idProductoEntregado: true,
         cantidadEntregada: true,
         productoEntregado: { select: { nombre: true } },
@@ -311,11 +312,18 @@ export async function anularCambioAtomico(
             estado: cambioLeido.estado,
             fechaHora: cambioLeido.fechaHora,
             saldoResultante: aDecimal(cambioLeido.saldoResultante),
-            productoEntregado: {
-              idProducto: cambioLeido.idProductoEntregado,
-              nombre: cambioLeido.productoEntregado.nombre,
-              cantidadEntregada: aDecimal(cambioLeido.cantidadEntregada),
-            },
+            montoReembolsado: cambioLeido.montoReembolsado === null ? null : aDecimal(cambioLeido.montoReembolsado),
+            // Las columnas del entregado son nulas todas juntas (CHECK de la base): se comprueban las tres que se usan
+            productoEntregado:
+              cambioLeido.idProductoEntregado === null ||
+              cambioLeido.productoEntregado === null ||
+              cambioLeido.cantidadEntregada === null
+                ? null
+                : {
+                    idProducto: cambioLeido.idProductoEntregado,
+                    nombre: cambioLeido.productoEntregado.nombre,
+                    cantidadEntregada: aDecimal(cambioLeido.cantidadEntregada),
+                  },
             productoStockIngresado: {
               idProducto: cambioLeido.idProductoStockIngresado,
               nombre: cambioLeido.productoStockIngresado.nombre,
@@ -518,6 +526,7 @@ export async function buscarHistorialCambios(
           saldoResultante: true,
           idMedioPago: true,
           medioPago: { select: { nombre: true } },
+          montoReembolsado: true,
         },
       }),
       prisma.cambioMercaderia.count({ where: condicion }),
@@ -539,12 +548,13 @@ export async function buscarHistorialCambios(
       esBolsaAbierta: fila.esBolsaAbierta,
       cantidadStockIngresado: fila.cantidadStockIngresado === null ? null : aDecimal(fila.cantidadStockIngresado),
       idProductoEntregado: fila.idProductoEntregado,
-      nombreProductoEntregado: fila.productoEntregado.nombre,
-      formatoVentaProductoEntregado: fila.productoEntregado.formatoVenta,
-      cantidadEntregada: aDecimal(fila.cantidadEntregada),
+      nombreProductoEntregado: fila.productoEntregado?.nombre ?? null,
+      formatoVentaProductoEntregado: fila.productoEntregado?.formatoVenta ?? null,
+      cantidadEntregada: fila.cantidadEntregada === null ? null : aDecimal(fila.cantidadEntregada),
       saldoResultante: aDecimal(fila.saldoResultante),
       idMedioPago: fila.idMedioPago,
       nombreMedioPago: fila.medioPago?.nombre ?? null,
+      montoReembolsado: fila.montoReembolsado === null ? null : aDecimal(fila.montoReembolsado),
     })),
     totalRegistros,
   };
@@ -593,6 +603,7 @@ async function leerDetalleCambio(transaccion: ClienteTransaccion, idCambio: numb
       medioPago: { select: { nombre: true } },
       usuario: { select: { idUsuario: true, nombre: true } },
       usuarioAnulacion: { select: { idUsuario: true, nombre: true } },
+      montoReembolsado: true,
     },
   });
   if (cambio === null) {
@@ -629,14 +640,22 @@ async function leerDetalleCambio(transaccion: ClienteTransaccion, idCambio: numb
       nombre: cambio.productoStockIngresado.nombre,
       cantidadStockIngresado: aDecimal(cambio.cantidadStockIngresado),
     },
-    productoEntregado: {
-      idProducto: cambio.idProductoEntregado,
-      nombre: cambio.productoEntregado.nombre,
-      formatoVenta: cambio.productoEntregado.formatoVenta,
-      cantidadEntregada: aDecimal(cambio.cantidadEntregada),
-      precioUnitario: aDecimal(cambio.precioUnitarioEntregado),
-    },
+    // Nulo en un reembolso. Las columnas del entregado son nulas todas juntas (CHECK de la base)
+    productoEntregado:
+      cambio.idProductoEntregado === null ||
+      cambio.productoEntregado === null ||
+      cambio.cantidadEntregada === null ||
+      cambio.precioUnitarioEntregado === null
+        ? null
+        : {
+            idProducto: cambio.idProductoEntregado,
+            nombre: cambio.productoEntregado.nombre,
+            formatoVenta: cambio.productoEntregado.formatoVenta,
+            cantidadEntregada: aDecimal(cambio.cantidadEntregada),
+            precioUnitario: aDecimal(cambio.precioUnitarioEntregado),
+          },
     saldoResultante: aDecimal(cambio.saldoResultante),
+    montoReembolsado: cambio.montoReembolsado === null ? null : aDecimal(cambio.montoReembolsado),
     medioPago:
       cambio.idMedioPago === null || cambio.medioPago === null
         ? null

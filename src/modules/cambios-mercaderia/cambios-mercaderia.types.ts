@@ -24,6 +24,14 @@ export type RegistrarCambioInput = RegistrarCambioCuerpo & {
   idUsuario: number;
 };
 
+// --- TIPO DE REGISTRO ---
+
+/**
+ * Qué es el registro: un cambio (entrega otro producto) o un reembolso (devuelve dinero y no entrega nada).
+ * No se guarda: se deriva de `monto_reembolsado`, que solo tiene valor en un reembolso.
+ */
+export type TipoCambio = "CAMBIO" | "REEMBOLSO";
+
 // --- DATOS LEÍDOS DE LA BASE ---
 // Montos y cantidades como Decimal exacto (nunca `number`): así no hay errores de coma flotante.
 
@@ -164,9 +172,11 @@ export type CambioRegistrado = CambioDetalle & {
   idProductoStockIngresado: number;
   /** Unidades del producto ingresado, o kilos si `esBolsaAbierta`. */
   cantidadStockIngresado: string;
-  idProductoEntregado: number;
-  cantidadEntregada: string;
-  precioUnitarioEntregado: string;
+  /** Nulo en un reembolso, igual que la cantidad y el precio entregados. */
+  idProductoEntregado: number | null;
+  cantidadEntregada: string | null;
+  precioUnitarioEntregado: string | null;
+  /** Medio del saldo cobrado o, en un reembolso, del dinero devuelto. */
   idMedioPago: number | null;
 };
 
@@ -226,14 +236,17 @@ export type FilaHistorialCambio = {
    * Se tipa con nulo por defensa: la columna es NOT NULL, así que hoy el repositorio siempre entrega un número.
    */
   cantidadStockIngresado: Decimal | null;
-  idProductoEntregado: number;
-  nombreProductoEntregado: string;
-  formatoVentaProductoEntregado: FormatoVenta;
-  cantidadEntregada: Decimal;
+  /** Los cuatro datos del entregado son nulos en un reembolso. */
+  idProductoEntregado: number | null;
+  nombreProductoEntregado: string | null;
+  formatoVentaProductoEntregado: FormatoVenta | null;
+  cantidadEntregada: Decimal | null;
   saldoResultante: Decimal;
   idMedioPago: number | null;
   /** Nombre vigente del medio de pago; nulo si el cambio no tuvo saldo. */
   nombreMedioPago: string | null;
+  /** Dinero devuelto; nulo si es un cambio. */
+  montoReembolsado: Decimal | null;
 };
 
 /** Una página de filas más el total de registros que cumplen el filtro (sin paginar). */
@@ -264,13 +277,18 @@ export type CambioHistorial = {
   esBolsaAbierta: boolean;
   /** Kilos que ingresaron al granel si es bolsa abierta; nulo en caso contrario. */
   cantidadStockIngresado: string | null;
-  idProductoEntregado: number;
-  nombreProductoEntregado: string;
-  formatoVentaProductoEntregado: FormatoVenta;
-  cantidadEntregada: string;
+  /** Los cuatro datos del entregado son nulos en un reembolso. */
+  idProductoEntregado: number | null;
+  nombreProductoEntregado: string | null;
+  formatoVentaProductoEntregado: FormatoVenta | null;
+  cantidadEntregada: string | null;
   saldoResultante: string;
+  /** Medio del saldo cobrado o, en un reembolso, del dinero devuelto. */
   idMedioPago: number | null;
   nombreMedioPago: string | null;
+  tipo: TipoCambio;
+  /** Dinero devuelto, con 2 decimales; nulo si es un cambio. */
+  montoReembolsado: string | null;
 };
 
 /** Respuesta exitosa de `GET /api/cambios-mercaderia`. Una página fuera de rango devuelve `cambios` vacío. */
@@ -327,6 +345,7 @@ export type CambioDetalleLeido = {
     /** Unidades del producto ingresado, o kilos si ingresó a granel. */
     cantidadStockIngresado: Decimal;
   };
+  /** Nulo en un reembolso, que no entrega nada. */
   productoEntregado: {
     idProducto: number;
     nombre: string;
@@ -334,9 +353,11 @@ export type CambioDetalleLeido = {
     cantidadEntregada: Decimal;
     /** Precio unitario congelado al registrar el cambio. */
     precioUnitario: Decimal;
-  };
+  } | null;
   saldoResultante: Decimal;
-  /** Nulo si el cambio no tuvo saldo que cobrar. */
+  /** Dinero devuelto; nulo si es un cambio. */
+  montoReembolsado: Decimal | null;
+  /** Medio del saldo cobrado o del reembolso; nulo en un cambio sin saldo. */
   medioPago: { idMedioPago: number; nombre: string } | null;
   /** Solo efectivo con monto recibido informado; nulo en otro caso y en cambios anteriores. */
   montoRecibido: Decimal | null;
@@ -399,11 +420,12 @@ export type CambioDetalle = {
     /** Kilos que ingresaron al granel si fue bolsa abierta; nulo en otro caso. */
     cantidadStockIngresado: string | null;
   };
-  articuloEntregado: ArticuloEntregadoDetalle;
-  /** Crédito del producto devuelto: igual al subtotal del devuelto. */
+  /** Nulo en un reembolso. */
+  articuloEntregado: ArticuloEntregadoDetalle | null;
+  /** Crédito del producto devuelto: igual al subtotal del devuelto. En un reembolso es el monto reembolsado. */
   valorDevuelto: string;
-  /** Valor de lo entregado: igual al subtotal del entregado. */
-  valorEntregado: string;
+  /** Valor de lo entregado: igual al subtotal del entregado. Nulo en un reembolso. */
+  valorEntregado: string | null;
   saldoResultante: string;
   /** Nulo si el cambio no tuvo saldo que cobrar. */
   pagoSaldo: {
@@ -416,6 +438,11 @@ export type CambioDetalle = {
   vendedor: UsuarioCambio;
   /** Nulo mientras el cambio no esté anulado o si se anuló antes de que se registrara la auditoría. */
   anulacion: { fechaHora: string; usuario: UsuarioCambio; motivo: string } | null;
+  tipo: TipoCambio;
+  /** Dinero devuelto, con 2 decimales; nulo si es un cambio. */
+  montoReembolsado: string | null;
+  /** Con qué medio se devolvió el dinero; nulo si es un cambio. */
+  medioReembolso: { idMedioPago: number; nombreMedioPago: string } | null;
 };
 
 /** Respuesta exitosa de `GET /api/cambios-mercaderia/:idCambio`. */
@@ -452,8 +479,10 @@ export type CambioAnulable = {
   fechaHora: Date;
   /** Si es mayor a 0, el cambio cobró saldo y su anulación exige una caja abierta. */
   saldoResultante: Decimal;
-  /** Producto entregado al cliente: la anulación le repone lo entregado. */
-  productoEntregado: { idProducto: number; nombre: string; cantidadEntregada: Decimal };
+  /** No nulo en un reembolso, cuya anulación exige caja abierta (el dinero vuelve a la caja). */
+  montoReembolsado: Decimal | null;
+  /** Producto entregado al cliente: la anulación le repone lo entregado. Nulo en un reembolso. */
+  productoEntregado: { idProducto: number; nombre: string; cantidadEntregada: Decimal } | null;
   /** Producto que recibió el stock (el devuelto, o su granel si fue bolsa abierta): la anulación le descuenta lo que ingresó. */
   productoStockIngresado: { idProducto: number; nombre: string; cantidadStockIngresado: Decimal };
 };

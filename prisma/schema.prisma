@@ -299,14 +299,18 @@ model CambioMercaderia {
   // Se guarda para revertir con exactitud aunque después cambie el peso del producto
   cantidadStockIngresado          Decimal      @map("cantidad_stock_ingresado") @db.Decimal(10, 3)
 
-  // Artículo que sale (entregado al cliente)
-  idProductoEntregado             Int          @map("id_producto_entregado")
-  cantidadEntregada               Decimal      @map("cantidad_entregada") @db.Decimal(10, 3)
-  precioUnitarioEntregado         Decimal      @map("precio_unitario_entregado") @db.Decimal(10, 2)
-  costoUnitarioCongeladoEntregado Decimal      @map("costo_unitario_congelado_entregado") @db.Decimal(10, 2)
+  // Artículo que sale (entregado al cliente). Las cuatro columnas son nulas en un reembolso, que no entrega nada
+  idProductoEntregado             Int?         @map("id_producto_entregado")
+  cantidadEntregada               Decimal?     @map("cantidad_entregada") @db.Decimal(10, 3)
+  precioUnitarioEntregado         Decimal?     @map("precio_unitario_entregado") @db.Decimal(10, 2)
+  costoUnitarioCongeladoEntregado Decimal?     @map("costo_unitario_congelado_entregado") @db.Decimal(10, 2)
 
-  // Diferencia económica (>= 0, sin reembolso)
+  // Diferencia económica a favor del local (>= 0; en un reembolso es 0)
   saldoResultante                 Decimal      @default(0.00) @map("saldo_resultante") @db.Decimal(10, 2)
+  // Dinero devuelto al cliente. No nulo solo en un reembolso: es lo que lo distingue de un cambio.
+  // La base lo exige con el CHECK cambios_mercaderia_tipo_check (Prisma no puede expresarlo)
+  montoReembolsado                Decimal?     @map("monto_reembolsado") @db.Decimal(12, 2)
+  // Medio con el que se cobro el saldo de un cambio o se devolvio el dinero de un reembolso
   idMedioPago                     Int?         @map("id_medio_pago")
   estado                          EstadoCambio @default(ACTIVO)
 
@@ -327,7 +331,8 @@ model CambioMercaderia {
   caja              SesionCaja  @relation(fields: [idCaja], references: [idCaja])
   productoDevuelto  Producto    @relation("CambioProductoDevuelto", fields: [idProductoDevuelto], references: [idProducto])
   productoStockIngresado Producto @relation("CambioProductoStockIngresado", fields: [idProductoStockIngresado], references: [idProducto])
-  productoEntregado Producto    @relation("CambioProductoEntregado", fields: [idProductoEntregado], references: [idProducto])
+  // Replica las acciones de la FK que ya existe en la base: al ser opcional, Prisma tendria otros valores por defecto
+  productoEntregado Producto?   @relation("CambioProductoEntregado", fields: [idProductoEntregado], references: [idProducto], onDelete: Restrict, onUpdate: Cascade)
   medioPago         MedioPago?  @relation(fields: [idMedioPago], references: [idMedioPago])
 
   @@index([fechaHora])

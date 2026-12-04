@@ -14,6 +14,7 @@ import {
   crearErrorCambioYaAnulado,
   crearErrorPlazoVencidoCambio,
   crearErrorSinCajaParaAnularCambio,
+  crearErrorSinCajaParaAnularReembolso,
   crearErrorCantidadExcedeVenta,
   crearErrorCantidadNoEntera,
   crearErrorMedioPagoInactivo,
@@ -62,6 +63,7 @@ import type {
   ProductoParaCambio,
   RegistrarCambioInput,
   RegistrarCambioResponse,
+  TipoCambio,
   VentaOriginalLeida,
 } from "./cambios-mercaderia.types.js";
 
@@ -498,10 +500,12 @@ function convertirFilaHistorialCambio(fila: FilaHistorialCambio): CambioHistoria
     idProductoEntregado: fila.idProductoEntregado,
     nombreProductoEntregado: fila.nombreProductoEntregado,
     formatoVentaProductoEntregado: fila.formatoVentaProductoEntregado,
-    cantidadEntregada: formatearCantidad(fila.cantidadEntregada),
+    cantidadEntregada: fila.cantidadEntregada === null ? null : formatearCantidad(fila.cantidadEntregada),
     saldoResultante: formatearImporte(fila.saldoResultante),
     idMedioPago: fila.idMedioPago,
     nombreMedioPago: fila.nombreMedioPago,
+    tipo: determinarTipoCambio(fila.montoReembolsado),
+    montoReembolsado: fila.montoReembolsado === null ? null : formatearImporte(fila.montoReembolsado),
   };
 }
 
@@ -531,18 +535,21 @@ export async function consultarCambio(consulta: ConsultarCambioInput): Promise<C
  * Arma el cambio de la respuesta a partir de lo leído. Lo comparten el detalle y el alta (que relee el cambio
  * recién creado), así los dos devuelven exactamente el mismo contenido.
  * Todo el cálculo es con Decimal exacto: el valor de lo entregado se redondea a centavos igual que en el alta
- * y el crédito del devuelto sale de restar el saldo a ese valor.
+ * y el crédito del devuelto sale de restar el saldo a ese valor. En un reembolso no hay entregado: el crédito
+ * es el monto reembolsado guardado.
  * `ventaVinculada` pasa tal cual lo leído: además del id y el comprobante trae los datos de envío de la venta
  * (`modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio`), y sigue en `null` si el cambio es aislado.
  * @param cambio Cambio tal como lo entrega el repositorio.
  */
 export function construirDetalleCambio(cambio: CambioDetalleLeido): CambioDetalle {
-  const valorEntregado = calcularSubtotal(cambio.productoEntregado.precioUnitario, cambio.productoEntregado.cantidadEntregada);
-  // El saldo se guardó como (valor entregado − crédito), cada lado redondeado a centavos: el crédito es exactamente
-  // la resta inversa. No se recalcula con el peso nominal porque no se guarda y `productos.peso_unitario` puede cambiar después
-  const valorDevuelto = valorEntregado.minus(cambio.saldoResultante);
+  const { productoDevuelto, productoStockIngresado, productoEntregado, medioPago, montoReembolsado } = cambio;
+  const tipo = determinarTipoCambio(montoReembolsado);
+  const valorEntregado =
+    productoEntregado === null
+      ? null
+      : calcularSubtotal(productoEntregado.precioUnitario, productoEntregado.cantidadEntregada);
+  const valorDevuelto = calcularValorDevuelto(montoReembolsado, valorEntregado, cambio.saldoResultante);
   const limiteModificacion = calcularLimiteModificacionCambio(cambio.fechaHora, cambio.estado);
-  const { productoDevuelto, productoStockIngresado, productoEntregado, medioPago } = cambio;
 
   return {
     idCambio: cambio.idCambio,
@@ -568,19 +575,23 @@ export function construirDetalleCambio(cambio: CambioDetalleLeido): CambioDetall
         ? formatearCantidad(productoStockIngresado.cantidadStockIngresado)
         : null,
     },
-    articuloEntregado: {
-      idProducto: productoEntregado.idProducto,
-      nombreProducto: productoEntregado.nombre,
-      formatoVenta: productoEntregado.formatoVenta,
-      cantidadEntregada: formatearCantidad(productoEntregado.cantidadEntregada),
-      precioUnitario: formatearImporte(productoEntregado.precioUnitario),
-      subtotal: formatearImporte(valorEntregado),
-    },
+    articuloEntregado:
+      productoEntregado === null || valorEntregado === null
+        ? null
+        : {
+            idProducto: productoEntregado.idProducto,
+            nombreProducto: productoEntregado.nombre,
+            formatoVenta: productoEntregado.formatoVenta,
+            cantidadEntregada: formatearCantidad(productoEntregado.cantidadEntregada),
+            precioUnitario: formatearImporte(productoEntregado.precioUnitario),
+            subtotal: formatearImporte(valorEntregado),
+          },
     valorDevuelto: formatearImporte(valorDevuelto),
-    valorEntregado: formatearImporte(valorEntregado),
+    valorEntregado: valorEntregado === null ? null : formatearImporte(valorEntregado),
     saldoResultante: formatearImporte(cambio.saldoResultante),
+    // En un reembolso el medio es el del dinero devuelto, no el de un saldo cobrado: va en `medioReembolso`
     pagoSaldo:
-      medioPago === null
+      medioPago === null || tipo === "REEMBOLSO"
         ? null
         : {
             idMedioPago: medioPago.idMedioPago,
@@ -597,7 +608,34 @@ export function construirDetalleCambio(cambio: CambioDetalleLeido): CambioDetall
             usuario: cambio.anulacion.usuario,
             motivo: cambio.anulacion.motivo,
           },
+    tipo,
+    montoReembolsado: montoReembolsado === null ? null : formatearImporte(montoReembolsado),
+    medioReembolso:
+      medioPago === null || tipo === "CAMBIO"
+        ? null
+        : { idMedioPago: medioPago.idMedioPago, nombreMedioPago: medioPago.nombre },
   };
+}
+
+/** Distingue un reembolso de un cambio: solo el reembolso tiene monto reembolsado. */
+function determinarTipoCambio(montoReembolsado: Decimal | null): TipoCambio {
+  return montoReembolsado === null ? "CAMBIO" : "REEMBOLSO";
+}
+
+/**
+ * Valor de lo devuelto. En un reembolso es el monto devuelto al cliente. En un cambio, el saldo se guardó como
+ * (valor entregado − crédito), cada lado redondeado a centavos: el crédito es exactamente la resta inversa. No se
+ * recalcula con el peso nominal porque no se guarda y `productos.peso_unitario` puede cambiar después.
+ * @throws {Error} Si el registro no tiene monto reembolsado ni entregado: la base lo impide con un CHECK (500).
+ */
+function calcularValorDevuelto(montoReembolsado: Decimal | null, valorEntregado: Decimal | null, saldo: Decimal): Decimal {
+  if (montoReembolsado !== null) {
+    return montoReembolsado;
+  }
+  if (valorEntregado === null) {
+    throw new Error("Cambio inconsistente: no tiene producto entregado ni monto reembolsado");
+  }
+  return valorEntregado.minus(saldo);
 }
 
 // --- UTILIDADES DE MONEDA Y CANTIDAD ---
@@ -638,13 +676,19 @@ export async function anularCambio(input: AnularCambioInput): Promise<AnularCamb
 
   return {
     exito: true,
-    mensaje: detalle.saldoResultante.gt(0)
-      ? "Cambio anulado, saldo revertido y stock repuesto"
-      : "Cambio anulado y stock repuesto",
+    mensaje: construirMensajeAnulacion(detalle),
     // El reloj se toma después de confirmar la transacción: es lo más cercano al momento en que el front recibe la respuesta
     fechaHoraServidor: new Date().toISOString(),
     cambio: construirDetalleCambio(detalle),
   };
+}
+
+/** Mensaje de la anulación según lo que se revirtió: un reembolso, un saldo cobrado o solo stock. */
+function construirMensajeAnulacion(cambio: CambioDetalleLeido): string {
+  if (cambio.montoReembolsado !== null) {
+    return "Reembolso anulado y stock revertido";
+  }
+  return cambio.saldoResultante.gt(0) ? "Cambio anulado, saldo revertido y stock repuesto" : "Cambio anulado y stock repuesto";
 }
 
 // --- ANULACIÓN DE CAMBIO: REGLAS PURAS ---
@@ -661,7 +705,7 @@ export async function anularCambio(input: AnularCambioInput): Promise<AnularCamb
  * @returns El límite de la ventana, el instante de la anulación y los movimientos de stock a aplicar, para que el
  * repositorio condicione la transición y registre la auditoría con ese mismo instante.
  * @throws {ErrorNegocioCambio} Cambio inexistente (404), ya anulado (409), ventana vencida (403) o
- * cambio con saldo cobrado sin caja abierta (409). Se lanza como objeto puro, no como Error.
+ * reembolso o cambio con saldo cobrado sin caja abierta (409). Se lanza como objeto puro, no como Error.
  */
 export function evaluarAnulacionCambio(
   input: AnularCambioInput,
@@ -684,7 +728,11 @@ export function evaluarAnulacionCambio(
     throw crearErrorPlazoVencidoCambio(LIMITE_MINUTOS_ANULACION);
   }
 
-  // Solo un cambio que cobró saldo (mayor a 0) revierte caja y por eso exige una caja abierta; con saldo 0 no hay nada que revertir
+  // Anular un reembolso devuelve dinero a la caja, así que la exige siempre
+  if (cambio.montoReembolsado !== null && !hayCajaAbierta) {
+    throw crearErrorSinCajaParaAnularReembolso();
+  }
+  // En un cambio, solo si cobró saldo (mayor a 0) revierte caja y por eso exige una caja abierta; con saldo 0 no hay nada que revertir
   if (cambio.saldoResultante.gt(0) && !hayCajaAbierta) {
     throw crearErrorSinCajaParaAnularCambio();
   }
@@ -703,6 +751,7 @@ export function evaluarAnulacionCambio(
  * Calcula los movimientos de stock que deshacen un cambio, con Decimal exacto y ya en el orden en que deben aplicarse:
  * reponer al producto entregado la cantidad entregada y descontar al producto que recibió el stock lo que ingresó
  * (unidades, o kilos del granel si fue bolsa abierta: la columna guarda exactamente lo que entró).
+ * Un reembolso no entregó nada: solo se descuenta lo que ingresó.
  * Orden por `idProducto` ascendente: dos anulaciones o altas simultáneas que comparten productos bloquean las filas en
  * el mismo orden y no se traban entre sí (deadlock).
  * Si ambos lados son el mismo producto, la reposición va ANTES que el descuento (al revés que en el alta): así la guarda
@@ -713,18 +762,20 @@ export function calcularReversionStock(cambio: CambioAnulable): OperacionReversi
   const { productoEntregado, productoStockIngresado } = cambio;
   const operaciones: OperacionReversionStock[] = [
     {
-      idProducto: productoEntregado.idProducto,
-      nombreProducto: productoEntregado.nombre,
-      tipo: "REPOSICION",
-      cantidad: productoEntregado.cantidadEntregada,
-    },
-    {
       idProducto: productoStockIngresado.idProducto,
       nombreProducto: productoStockIngresado.nombre,
       tipo: "DESCUENTO",
       cantidad: productoStockIngresado.cantidadStockIngresado,
     },
   ];
+  if (productoEntregado !== null) {
+    operaciones.push({
+      idProducto: productoEntregado.idProducto,
+      nombreProducto: productoEntregado.nombre,
+      tipo: "REPOSICION",
+      cantidad: productoEntregado.cantidadEntregada,
+    });
+  }
 
   // Con el mismo producto el desempate pone la reposición primero (REPOSICION = 0, DESCUENTO = 1)
   const prioridadDeTipo: Record<OperacionReversionStock["tipo"], number> = { REPOSICION: 0, DESCUENTO: 1 };

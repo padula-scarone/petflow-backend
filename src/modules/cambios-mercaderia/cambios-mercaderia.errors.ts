@@ -129,6 +129,14 @@ export function crearErrorSinCajaParaAnularCambio(): ErrorNegocioCambio {
 }
 
 /**
+ * Crea el error de anular un reembolso cuando no hay ninguna caja abierta: el dinero devuelto vuelve a la caja.
+ * Usa 409 porque el pedido es válido pero choca con el estado actual de la caja.
+ */
+export function crearErrorSinCajaParaAnularReembolso(): ErrorNegocioCambio {
+  return crearErrorNegocioCambio("No hay una caja abierta para anular un reembolso", 409, "SIN_CAJA_ABIERTA");
+}
+
+/**
  * Crea el error de no poder revertir el ingreso al stock de un cambio porque ya no alcanza (por ejemplo, el granel
  * que entró con una bolsa abierta ya se vendió).
  * Usa 409 porque el pedido es válido pero choca con el estado actual del inventario.
