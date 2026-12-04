@@ -178,8 +178,9 @@ export type PagoDeFiado = {
 
 /**
  * Un fiado pendiente en el estado de cuenta. Los importes van como texto con 2 decimales.
- * Además de lo propio del fiado trae `modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio` (`DatosEnvioVenta`), con el mismo
- * formato que `GET /api/ventas/:idVenta`: la dirección y el destinatario son `null` con retiro o si no se cargaron.
+ * Además de lo propio del fiado trae los datos de envío de la venta (`DatosEnvioVenta`: modalidad, dirección, destinatario,
+ * fecha y horario de entrega), con el mismo formato que `GET /api/ventas/:idVenta`: todos menos la modalidad son `null` con
+ * retiro o si no se cargaron.
  */
 export type FiadoDeEstadoCuenta = {
   idVenta: number;
@@ -405,8 +406,8 @@ export type UsuarioDeRecibo = {
 
 /**
  * Un fiado cubierto por el cobro en el recibo. El importe va como texto con 2 decimales.
- * Trae también `modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio` (`DatosEnvioVenta`), con el mismo formato que
- * `GET /api/ventas/:idVenta`: la dirección y el destinatario son `null` con retiro o si no se cargaron.
+ * Trae también los datos de envío de la venta (`DatosEnvioVenta`: modalidad, dirección, destinatario, fecha y horario de entrega),
+ * con el mismo formato que `GET /api/ventas/:idVenta`: todos menos la modalidad son `null` con retiro o si no se cargaron.
  */
 export type FiadoDeRecibo = {
   idVenta: number;

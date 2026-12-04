@@ -1,5 +1,7 @@
 import type { Prisma } from "../../generated/prisma/client.js";
+import { convertirFechaHorarioEntrega, type FechaHorarioEntrega } from "../../shared/datos-envio-venta.js";
 import { fechaCalendarioATexto, textoAFechaCalendario } from "../../shared/fecha-calendario.js";
+import { textoAHoraDelDia } from "../../shared/hora-del-dia.js";
 import { prisma } from "../../shared/prisma.js";
 import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import { construirCondicionCambiosActivos } from "../cambios-mercaderia/cambios-mercaderia.repository.js";
@@ -73,7 +75,8 @@ export type VentaPersistida = {
   direccionEnvio: string | null;
   /** Destinatario del envío releído de la base al guardar; nulo con retiro o si no se indicó. */
   destinatarioEnvio: string | null;
-};
+  // Suma la fecha y el horario de entrega releídos de la base
+} & FechaHorarioEntrega;
 
 /** Función de cálculo que inyecta el service; recibe lo leído de la BD (incluido el deudor, si lo hay) y devuelve los totales. */
 type CalcularVenta = (
@@ -201,6 +204,11 @@ export async function registrarVentaAtomica(
         direccionEnvio: input.direccionEnvio ?? null,
         // Opcional con ENVIO y ausente con RETIRO (lo garantiza el esquema Zod); ya viene recortado
         destinatarioEnvio: input.destinatarioEnvio ?? null,
+        // Columnas date y time: se escriben en UTC para que no corran ni el día ni la hora. Omitido o null se guarda
+        // nulo, sin completar valores por defecto (sin horas significa todo el día)
+        fechaEntrega: textoAFechaCalendario(input.fechaEntrega),
+        horaEntregaDesde: textoAHoraDelDia(input.horaEntregaDesde),
+        horaEntregaHasta: textoAHoraDelDia(input.horaEntregaHasta),
         estado: calculo.estado,
         // `clienteReferencia` ya no se escribe: queda nulo. El deudor es nulo en contado (el esquema no lo admite ahí)
         idDeudor: input.idDeudor ?? null,
@@ -235,7 +243,16 @@ export async function registrarVentaAtomica(
           })),
         },
       },
-      select: { idVenta: true, fechaHora: true, fechaEstimadaPago: true, direccionEnvio: true, destinatarioEnvio: true },
+      select: {
+        idVenta: true,
+        fechaHora: true,
+        fechaEstimadaPago: true,
+        direccionEnvio: true,
+        destinatarioEnvio: true,
+        fechaEntrega: true,
+        horaEntregaDesde: true,
+        horaEntregaHasta: true,
+      },
     });
 
     // Toda venta emite comprobante al instante (ticket de pago o ticket de deuda).
@@ -260,6 +277,7 @@ export async function registrarVentaAtomica(
       // Lo que devolvió la base, igual que la fecha estimada: el 201 refleja lo guardado y no un eco del body
       direccionEnvio: venta.direccionEnvio,
       destinatarioEnvio: venta.destinatarioEnvio,
+      ...convertirFechaHorarioEntrega(venta),
     };
   });
 }
@@ -753,6 +771,9 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
       // Solo el detalle la pide: la grilla del historial no la lleva (dato personal). Nula con retiro y en ventas anteriores
       direccionEnvio: true,
       destinatarioEnvio: true,
+      fechaEntrega: true,
+      horaEntregaDesde: true,
+      horaEntregaHasta: true,
       // Obsoleto, pero las ventas anteriores al vínculo con deudores lo conservan
       clienteReferencia: true,
       // En el mismo select de la venta (sin consulta aparte); nulo en contado y en ventas anteriores al vínculo
@@ -819,6 +840,7 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
     modalidadEntrega: venta.modalidadEntrega,
     direccionEnvio: venta.direccionEnvio,
     destinatarioEnvio: venta.destinatarioEnvio,
+    ...convertirFechaHorarioEntrega(venta),
     clienteReferencia: venta.clienteReferencia,
     deudor: venta.deudor,
     fechaEstimadaPago: fechaCalendarioATexto(venta.fechaEstimadaPago),

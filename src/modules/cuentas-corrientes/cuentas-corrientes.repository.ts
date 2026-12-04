@@ -1,5 +1,5 @@
 import { Prisma } from "../../generated/prisma/client.js";
-import { SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
+import { convertirFechaHorarioEntrega, SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto } from "../../shared/fecha-calendario.js";
 import { prisma } from "../../shared/prisma.js";
@@ -398,6 +398,7 @@ function convertirFiadoConPagosLeido(fiado: FiadoConPagosDePrisma): FiadoConPago
     modalidadEntrega: fiado.modalidadEntrega,
     direccionEnvio: fiado.direccionEnvio,
     destinatarioEnvio: fiado.destinatarioEnvio,
+    ...convertirFechaHorarioEntrega(fiado),
     pagos: fiado.detallesCobroDeudor.map((detalle) => ({
       idCobroDeudor: detalle.idCobroDeudor,
       numeroRecibo: detalle.cobro.numeroRecibo,
@@ -682,6 +683,7 @@ export async function buscarCobroPorId(idCobroDeudor: number): Promise<CobroLeid
       modalidadEntrega: detalle.venta.modalidadEntrega,
       direccionEnvio: detalle.venta.direccionEnvio,
       destinatarioEnvio: detalle.venta.destinatarioEnvio,
+      ...convertirFechaHorarioEntrega(detalle.venta),
     })),
     pagos: cobro.pagos.map((pago) => ({
       idMedioPago: pago.medioPago.idMedioPago,

@@ -1,5 +1,5 @@
 import { Prisma } from "../../generated/prisma/client.js";
-import { SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
+import { convertirFechaHorarioEntrega, SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { prisma } from "../../shared/prisma.js";
 import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
@@ -778,6 +778,7 @@ async function leerDetalleCambio(transaccion: ClienteTransaccion, idCambio: numb
             modalidadEntrega: cambio.ventaOriginal.modalidadEntrega,
             direccionEnvio: cambio.ventaOriginal.direccionEnvio,
             destinatarioEnvio: cambio.ventaOriginal.destinatarioEnvio,
+            ...convertirFechaHorarioEntrega(cambio.ventaOriginal),
           },
     productoDevuelto: {
       idProducto: cambio.idProductoDevuelto,

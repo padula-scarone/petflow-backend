@@ -470,7 +470,7 @@ export type CambioDetalle = {
   /** Nulo en los cambios anteriores a que se registrara el motivo. */
   motivoCambio: string | null;
   /**
-   * Venta original con sus datos de envío (`modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio`, con el mismo formato que
+   * Venta original con sus datos de envío (modalidad, dirección, destinatario, fecha y horario de entrega, con el mismo formato que
    * `GET /api/ventas/:idVenta`). Nulo si el cambio es aislado.
    */
   ventaVinculada: ({ idVenta: number; numeroComprobante: string | null } & DatosEnvioVenta) | null;

@@ -732,7 +732,7 @@ export async function consultarCambio(consulta: ConsultarCambioInput): Promise<C
  * y el crédito del devuelto sale de restar el saldo a ese valor. En un reembolso no hay entregado: el crédito
  * es el monto reembolsado guardado.
  * `ventaVinculada` pasa tal cual lo leído: además del id y el comprobante trae los datos de envío de la venta
- * (`modalidadEntrega`, `direccionEnvio` y `destinatarioEnvio`), y sigue en `null` si el cambio es aislado.
+ * (modalidad, dirección, destinatario, fecha y horario de entrega), y sigue en `null` si el cambio es aislado.
  * @param cambio Cambio tal como lo entrega el repositorio.
  */
 export function construirDetalleCambio(cambio: CambioDetalleLeido): CambioDetalle {
