@@ -6,6 +6,7 @@ import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transac
 import {
   crearErrorCambioYaAnulado,
   crearErrorSinCajaParaCambio,
+  crearErrorSinCajaParaReembolso,
   crearErrorStockInsuficienteCambio,
   crearErrorStockInsuficienteParaRevertir,
 } from "./cambios-mercaderia.errors.js";
@@ -18,12 +19,17 @@ import type {
   DecisionAnulacionCambio,
   FiltroHistorialCambios,
   LecturaCambio,
+  LecturaReembolso,
   MedioPagoParaCambio,
   PaginaHistorialCambios,
   ProductoParaCambio,
+  ReembolsoCalculado,
   RegistrarCambioInput,
+  RegistrarReembolsoInput,
   ResultadoAltaCambio,
+  ResultadoAltaReembolso,
   VentaOriginalLeida,
+  VentaParaReembolso,
 } from "./cambios-mercaderia.types.js";
 
 // --- TIPOS DEL REPOSITORIO ---
@@ -33,6 +39,9 @@ type CalcularCambio = (lectura: LecturaCambio) => CambioCalculado;
 
 /** Función de evaluación que inyecta el service; recibe el cambio leído y si hay caja abierta, y devuelve la decisión o lanza el error de negocio. */
 type EvaluarAnulacionCambio = (cambio: CambioAnulable | null, hayCajaAbierta: boolean) => DecisionAnulacionCambio;
+
+/** Función de cálculo del reembolso que inyecta el service. */
+type CalcularReembolso = (lectura: LecturaReembolso) => ReembolsoCalculado;
 
 /** Una escritura de stock del cambio: descontar lo entregado o ingresar lo devuelto. */
 type OperacionStock = {
@@ -90,69 +99,22 @@ export async function registrarCambioAtomico(
 ): Promise<ResultadoAltaCambio> {
   return prisma.$transaction(async (transaccion) => {
     // --- BLOQUEO DE LA VENTA ---
-    // Va antes de toda lectura: el estado de la venta y lo ya devuelto se leen recién con la fila tomada.
-    // Prisma no tiene FOR UPDATE: SQL crudo (Prisma.sql: el valor va como parámetro, nunca concatenado).
-    // Si la venta no existe no bloquea nada y el cálculo responde el 404 de siempre
+    // Va antes de toda lectura: el estado de la venta y lo ya devuelto se leen recién con la fila tomada
     if (input.idVentaOriginal !== undefined) {
-      await transaccion.$queryRaw(Prisma.sql`
-        SELECT id_venta
-        FROM ventas
-        WHERE id_venta = ${input.idVentaOriginal}
-        FOR UPDATE
-      `);
+      await bloquearVenta(transaccion, input.idVentaOriginal);
     }
 
     // --- LECTURA ---
-    const idsProductos = [...new Set([input.idProductoDevuelto, input.idProductoEntregado])];
-    const productosLeidos = await transaccion.producto.findMany({
-      where: { idProducto: { in: idsProductos } },
-      select: {
-        idProducto: true,
-        nombre: true,
-        formatoVenta: true,
-        estado: true,
-        precioVenta: true,
-        costoActual: true,
-        pesoUnitario: true,
-        productoGranel: { select: { idProducto: true, formatoVenta: true, estado: true } },
-      },
-    });
-    const productos = productosLeidos.map(
-      (producto): ProductoParaCambio => ({
-        idProducto: producto.idProducto,
-        nombre: producto.nombre,
-        formatoVenta: producto.formatoVenta,
-        activo: producto.estado === "ACTIVO",
-        precioVenta: aDecimal(producto.precioVenta),
-        costoActual: aDecimal(producto.costoActual),
-        pesoUnitario: producto.pesoUnitario === null ? null : aDecimal(producto.pesoUnitario),
-        productoGranel:
-          producto.productoGranel === null
-            ? null
-            : {
-                idProducto: producto.productoGranel.idProducto,
-                formatoVenta: producto.productoGranel.formatoVenta,
-                activo: producto.productoGranel.estado === "ACTIVO",
-              },
-      }),
-    );
+    const productos = await leerProductos(transaccion, [...new Set([input.idProductoDevuelto, input.idProductoEntregado])]);
 
     // Solo se lee lo que el body pidió; que no exista lo decide el cálculo (404)
     const ventaOriginal =
       input.idVentaOriginal === undefined ? null : await leerVentaOriginal(transaccion, input.idVentaOriginal);
 
-    // Lo ya devuelto de ese ticket y producto en cambios activos: un cambio anulado vuelve a dejar disponible la cantidad
-    let cantidadYaDevuelta = new Decimal(0);
-    if (ventaOriginal !== null) {
-      const acumulado = await transaccion.cambioMercaderia.aggregate({
-        _sum: { cantidadDevuelta: true },
-        where: {
-          ...construirCondicionCambiosActivos(ventaOriginal.idVenta),
-          idProductoDevuelto: input.idProductoDevuelto,
-        },
-      });
-      cantidadYaDevuelta = acumulado._sum.cantidadDevuelta === null ? new Decimal(0) : aDecimal(acumulado._sum.cantidadDevuelta);
-    }
+    const cantidadYaDevuelta =
+      ventaOriginal === null
+        ? new Decimal(0)
+        : await sumarCantidadYaDevuelta(transaccion, ventaOriginal.idVenta, input.idProductoDevuelto);
 
     // El medio se lee siempre que venga: el cálculo decide si hace falta (con saldo 0 se ignora)
     const medioPago = input.idMedioPago === undefined ? null : await leerMedioPago(transaccion, input.idMedioPago);
@@ -167,13 +129,8 @@ export async function registrarCambioAtomico(
     });
 
     // --- CAJA ---
-    // Mismo patrón que el cobro de un fiado: la caja abierta más reciente. Se exige aunque el saldo sea 0
-    // porque `idCaja` es obligatorio en el modelo
-    const caja = await transaccion.sesionCaja.findFirst({
-      where: { estado: "ABIERTA" },
-      orderBy: { fechaApertura: "desc" },
-      select: { idCaja: true },
-    });
+    // Se exige aunque el saldo sea 0 porque `idCaja` es obligatorio en el modelo
+    const caja = await buscarCajaAbiertaMasReciente(transaccion);
     if (caja === null) {
       throw crearErrorSinCajaParaCambio();
     }
@@ -205,12 +162,7 @@ export async function registrarCambioAtomico(
           throw crearErrorStockInsuficienteCambio(operacion.idProducto);
         }
       } else {
-        // Incremento atómico en la BD con el decimal exacto: sin pasar por coma flotante ni leer el stock antes
-        await transaccion.producto.update({
-          where: { idProducto: operacion.idProducto },
-          data: { stockFisico: { increment: cantidad } },
-          select: { idProducto: true },
-        });
+        await ingresarStock(transaccion, operacion.idProducto, cantidad);
       }
     }
 
@@ -263,6 +215,83 @@ export async function registrarCambioAtomico(
   }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS });
 }
 
+// --- ALTA DE REEMBOLSO ---
+
+/**
+ * Guarda un reembolso en una única transacción: ingresa el stock devuelto, crea el registro y lo relee.
+ * No descuenta ningún producto y no toca `saldoActual` de la caja: la salida de dinero queda como
+ * `idCaja` + `montoReembolsado`.
+ * Concurrencia: usa el mismo bloqueo de la venta que el alta de un cambio, así dos reembolsos del mismo ticket quedan
+ * en fila (el segundo ve la cantidad y el monto del primero) y la anulación de la venta no puede cruzarse.
+ * @param input Cuerpo validado del reembolso más el usuario tomado del token.
+ * @param calcular Cálculo de negocio, ejecutado dentro de la transacción con datos recién leídos.
+ * @returns Lo calculado y el registro releído.
+ * @throws {ErrorNegocioCambio} Las del cálculo o no hay caja abierta (409). Se lanza como objeto puro, no como Error.
+ */
+export async function registrarReembolsoAtomico(
+  input: RegistrarReembolsoInput,
+  calcular: CalcularReembolso,
+): Promise<ResultadoAltaReembolso> {
+  return prisma.$transaction(async (transaccion) => {
+    // --- BLOQUEO Y LECTURA ---
+    await bloquearVenta(transaccion, input.idVentaOriginal);
+    const productos = await leerProductos(transaccion, [input.idProductoDevuelto]);
+    const ventaOriginal = await leerVentaParaReembolso(transaccion, input.idVentaOriginal);
+    const cantidadYaDevuelta = await sumarCantidadYaDevuelta(transaccion, input.idVentaOriginal, input.idProductoDevuelto);
+    // Lo reembolsado de TODA la venta (todos sus productos) es el tope contra lo pagado. Un cambio no suma: monto nulo
+    const reembolsos = await transaccion.cambioMercaderia.aggregate({
+      _sum: { montoReembolsado: true },
+      where: construirCondicionCambiosActivos(input.idVentaOriginal),
+    });
+    const medioPago = await leerMedioPago(transaccion, input.idMedioPago);
+
+    // --- CÁLCULO ---
+    const calculo = calcular({
+      devuelto: productos[0] ?? null,
+      ventaOriginal,
+      cantidadYaDevuelta,
+      montoYaReembolsado:
+        reembolsos._sum.montoReembolsado === null ? new Decimal(0) : aDecimal(reembolsos._sum.montoReembolsado),
+      medioPago,
+    });
+
+    // --- CAJA Y STOCK ---
+    const caja = await buscarCajaAbiertaMasReciente(transaccion);
+    if (caja === null) {
+      throw crearErrorSinCajaParaReembolso();
+    }
+    await ingresarStock(transaccion, calculo.idProductoStockIngresado, calculo.cantidadStockIngresado.toFixed(3));
+
+    // --- GUARDADO Y RELECTURA ---
+    // Las columnas del entregado y del cobro del saldo quedan nulas (CHECK cambios_mercaderia_tipo_check)
+    const creado = await transaccion.cambioMercaderia.create({
+      data: {
+        idVentaOriginal: input.idVentaOriginal,
+        idUsuario: input.idUsuario,
+        idCaja: caja.idCaja,
+        idProductoDevuelto: input.idProductoDevuelto,
+        cantidadDevuelta: calculo.cantidadDevuelta.toFixed(3),
+        esBolsaAbierta: input.esBolsaAbierta,
+        precioUnitarioDevuelto: calculo.precioUnitarioDevuelto.toFixed(2),
+        idProductoStockIngresado: calculo.idProductoStockIngresado,
+        cantidadStockIngresado: calculo.cantidadStockIngresado.toFixed(3),
+        saldoResultante: "0.00",
+        idMedioPago: calculo.idMedioPago,
+        motivoCambio: input.motivoCambio,
+        montoReembolsado: calculo.montoReembolsado.toFixed(2),
+      },
+      select: { idCambio: true },
+    });
+    const detalle = await leerDetalleCambio(transaccion, creado.idCambio);
+    if (detalle === null) {
+      // Inalcanzable: se creó en esta misma transacción. El error revierte todo y sube a Express como 500
+      throw new Error(`No se pudo releer el reembolso ${creado.idCambio} recién creado`);
+    }
+
+    return { persistido: calculo, detalle };
+  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS });
+}
+
 // --- ANULACIÓN DE CAMBIO ---
 
 /**
@@ -295,6 +324,7 @@ export async function anularCambioAtomico(
         estado: true,
         fechaHora: true,
         saldoResultante: true,
+        montoReembolsado: true,
         idProductoEntregado: true,
         cantidadEntregada: true,
         productoEntregado: { select: { nombre: true } },
@@ -311,11 +341,18 @@ export async function anularCambioAtomico(
             estado: cambioLeido.estado,
             fechaHora: cambioLeido.fechaHora,
             saldoResultante: aDecimal(cambioLeido.saldoResultante),
-            productoEntregado: {
-              idProducto: cambioLeido.idProductoEntregado,
-              nombre: cambioLeido.productoEntregado.nombre,
-              cantidadEntregada: aDecimal(cambioLeido.cantidadEntregada),
-            },
+            montoReembolsado: cambioLeido.montoReembolsado === null ? null : aDecimal(cambioLeido.montoReembolsado),
+            // Las columnas del entregado son nulas todas juntas (CHECK de la base): se comprueban las tres que se usan
+            productoEntregado:
+              cambioLeido.idProductoEntregado === null ||
+              cambioLeido.productoEntregado === null ||
+              cambioLeido.cantidadEntregada === null
+                ? null
+                : {
+                    idProducto: cambioLeido.idProductoEntregado,
+                    nombre: cambioLeido.productoEntregado.nombre,
+                    cantidadEntregada: aDecimal(cambioLeido.cantidadEntregada),
+                  },
             productoStockIngresado: {
               idProducto: cambioLeido.idProductoStockIngresado,
               nombre: cambioLeido.productoStockIngresado.nombre,
@@ -365,12 +402,7 @@ export async function anularCambioAtomico(
     for (const operacion of decision.operaciones) {
       const cantidad = operacion.cantidad.toFixed(3);
       if (operacion.tipo === "REPOSICION") {
-        // Incremento atómico en la BD con el decimal exacto: sin pasar por coma flotante ni leer el stock antes
-        await transaccion.producto.update({
-          where: { idProducto: operacion.idProducto },
-          data: { stockFisico: { increment: cantidad } },
-          select: { idProducto: true },
-        });
+        await ingresarStock(transaccion, operacion.idProducto, cantidad);
       } else {
         // Descuento condicionado: solo descuenta si todavía alcanza (por ejemplo, el granel de la bolsa abierta ya
         // se vendió). Si no, count vale 0 y se aborta: el rollback deshace también el cambio de estado y la reposición
@@ -399,6 +431,134 @@ export async function anularCambioAtomico(
 
 /** Cliente de transacción de Prisma, tal como lo recibe el callback de `$transaction`. */
 type ClienteTransaccion = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/**
+ * Bloquea la fila de la venta hasta el fin de la transacción. Prisma no tiene FOR UPDATE: SQL crudo (`Prisma.sql`,
+ * el valor va como parámetro, nunca concatenado). Si la venta no existe no bloquea nada y el cálculo responde 404.
+ */
+async function bloquearVenta(transaccion: ClienteTransaccion, idVenta: number): Promise<void> {
+  await transaccion.$queryRaw(Prisma.sql`
+    SELECT id_venta
+    FROM ventas
+    WHERE id_venta = ${idVenta}
+    FOR UPDATE
+  `);
+}
+
+/** Lee los productos de un cambio o reembolso con los valores vigentes; los que no existen no aparecen. */
+async function leerProductos(transaccion: ClienteTransaccion, idsProductos: number[]): Promise<ProductoParaCambio[]> {
+  const productos = await transaccion.producto.findMany({
+    where: { idProducto: { in: idsProductos } },
+    select: {
+      idProducto: true,
+      nombre: true,
+      formatoVenta: true,
+      estado: true,
+      precioVenta: true,
+      costoActual: true,
+      pesoUnitario: true,
+      productoGranel: { select: { idProducto: true, formatoVenta: true, estado: true } },
+    },
+  });
+  return productos.map((producto) => ({
+    idProducto: producto.idProducto,
+    nombre: producto.nombre,
+    formatoVenta: producto.formatoVenta,
+    activo: producto.estado === "ACTIVO",
+    precioVenta: aDecimal(producto.precioVenta),
+    costoActual: aDecimal(producto.costoActual),
+    pesoUnitario: producto.pesoUnitario === null ? null : aDecimal(producto.pesoUnitario),
+    productoGranel:
+      producto.productoGranel === null
+        ? null
+        : {
+            idProducto: producto.productoGranel.idProducto,
+            formatoVenta: producto.productoGranel.formatoVenta,
+            activo: producto.productoGranel.estado === "ACTIVO",
+          },
+  }));
+}
+
+/**
+ * Suma lo ya devuelto de un producto de una venta en cambios y reembolsos ACTIVOS: uno anulado vuelve a dejar
+ * disponible la cantidad.
+ */
+async function sumarCantidadYaDevuelta(
+  transaccion: ClienteTransaccion,
+  idVenta: number,
+  idProductoDevuelto: number,
+): Promise<Decimal> {
+  const acumulado = await transaccion.cambioMercaderia.aggregate({
+    _sum: { cantidadDevuelta: true },
+    where: { ...construirCondicionCambiosActivos(idVenta), idProductoDevuelto },
+  });
+  return acumulado._sum.cantidadDevuelta === null ? new Decimal(0) : aDecimal(acumulado._sum.cantidadDevuelta);
+}
+
+/** La caja abierta más reciente (mismo patrón que el cobro de un fiado), o `null` si no hay ninguna. */
+async function buscarCajaAbiertaMasReciente(transaccion: ClienteTransaccion): Promise<{ idCaja: number } | null> {
+  return transaccion.sesionCaja.findFirst({
+    where: { estado: "ABIERTA" },
+    orderBy: { fechaApertura: "desc" },
+    select: { idCaja: true },
+  });
+}
+
+/** Incremento atómico en la BD con el decimal exacto: sin pasar por coma flotante ni leer el stock antes. */
+async function ingresarStock(transaccion: ClienteTransaccion, idProducto: number, cantidad: string): Promise<void> {
+  await transaccion.producto.update({
+    where: { idProducto },
+    data: { stockFisico: { increment: cantidad } },
+    select: { idProducto: true },
+  });
+}
+
+/**
+ * Lee la venta de un reembolso: sus detalles con subtotal y lo pagado.
+ * Fiada = tiene deudor, tiene `cliente_referencia` o tiene cobros de deudor. Desde que existe el vínculo con deudores
+ * alcanza con el deudor (el contado no lo admite y Liquidar Fiado no lo borra). Antes de eso la referencia era
+ * obligatoria en el fiado y opcional en el contado, y no hay forma segura de distinguirlos: se prefiere rechazar un
+ * contado viejo con referencia antes que reembolsar una venta fiada.
+ * @returns La venta, o `null` si no existe (el cálculo decide el 404).
+ */
+async function leerVentaParaReembolso(
+  transaccion: ClienteTransaccion,
+  idVenta: number,
+): Promise<VentaParaReembolso | null> {
+  const venta = await transaccion.venta.findUnique({
+    where: { idVenta },
+    select: {
+      idVenta: true,
+      estado: true,
+      subtotalBruto: true,
+      idDeudor: true,
+      clienteReferencia: true,
+      _count: { select: { detallesCobroDeudor: true } },
+      detalles: {
+        orderBy: { idDetalle: "asc" },
+        select: { idProducto: true, cantidad: true, precioUnitarioVigente: true, subtotal: true },
+      },
+      pagos: { select: { montoFinal: true } },
+    },
+  });
+  if (venta === null) {
+    return null;
+  }
+  return {
+    idVenta: venta.idVenta,
+    estado: venta.estado,
+    esFiada: venta.idDeudor !== null || venta.clienteReferencia !== null || venta._count.detallesCobroDeudor > 0,
+    subtotalBruto: aDecimal(venta.subtotalBruto),
+    // `monto_final` ya trae el descuento manual y el recargo o descuento del medio; el vuelto no se resta
+    totalPagado: venta.pagos.reduce((suma, pago) => suma.plus(aDecimal(pago.montoFinal)), new Decimal(0)),
+    detalles: venta.detalles.map((detalle) => ({
+      idProducto: detalle.idProducto,
+      cantidad: aDecimal(detalle.cantidad),
+      precioUnitario: aDecimal(detalle.precioUnitarioVigente),
+      subtotal: aDecimal(detalle.subtotal),
+    })),
+  };
+}
 
 /**
  * Lee la venta a la que se vincula el cambio con sus detalles, ordenados por `idDetalle`
@@ -518,6 +678,7 @@ export async function buscarHistorialCambios(
           saldoResultante: true,
           idMedioPago: true,
           medioPago: { select: { nombre: true } },
+          montoReembolsado: true,
         },
       }),
       prisma.cambioMercaderia.count({ where: condicion }),
@@ -539,12 +700,13 @@ export async function buscarHistorialCambios(
       esBolsaAbierta: fila.esBolsaAbierta,
       cantidadStockIngresado: fila.cantidadStockIngresado === null ? null : aDecimal(fila.cantidadStockIngresado),
       idProductoEntregado: fila.idProductoEntregado,
-      nombreProductoEntregado: fila.productoEntregado.nombre,
-      formatoVentaProductoEntregado: fila.productoEntregado.formatoVenta,
-      cantidadEntregada: aDecimal(fila.cantidadEntregada),
+      nombreProductoEntregado: fila.productoEntregado?.nombre ?? null,
+      formatoVentaProductoEntregado: fila.productoEntregado?.formatoVenta ?? null,
+      cantidadEntregada: fila.cantidadEntregada === null ? null : aDecimal(fila.cantidadEntregada),
       saldoResultante: aDecimal(fila.saldoResultante),
       idMedioPago: fila.idMedioPago,
       nombreMedioPago: fila.medioPago?.nombre ?? null,
+      montoReembolsado: fila.montoReembolsado === null ? null : aDecimal(fila.montoReembolsado),
     })),
     totalRegistros,
   };
@@ -593,6 +755,7 @@ async function leerDetalleCambio(transaccion: ClienteTransaccion, idCambio: numb
       medioPago: { select: { nombre: true } },
       usuario: { select: { idUsuario: true, nombre: true } },
       usuarioAnulacion: { select: { idUsuario: true, nombre: true } },
+      montoReembolsado: true,
     },
   });
   if (cambio === null) {
@@ -630,14 +793,22 @@ async function leerDetalleCambio(transaccion: ClienteTransaccion, idCambio: numb
       nombre: cambio.productoStockIngresado.nombre,
       cantidadStockIngresado: aDecimal(cambio.cantidadStockIngresado),
     },
-    productoEntregado: {
-      idProducto: cambio.idProductoEntregado,
-      nombre: cambio.productoEntregado.nombre,
-      formatoVenta: cambio.productoEntregado.formatoVenta,
-      cantidadEntregada: aDecimal(cambio.cantidadEntregada),
-      precioUnitario: aDecimal(cambio.precioUnitarioEntregado),
-    },
+    // Nulo en un reembolso. Las columnas del entregado son nulas todas juntas (CHECK de la base)
+    productoEntregado:
+      cambio.idProductoEntregado === null ||
+      cambio.productoEntregado === null ||
+      cambio.cantidadEntregada === null ||
+      cambio.precioUnitarioEntregado === null
+        ? null
+        : {
+            idProducto: cambio.idProductoEntregado,
+            nombre: cambio.productoEntregado.nombre,
+            formatoVenta: cambio.productoEntregado.formatoVenta,
+            cantidadEntregada: aDecimal(cambio.cantidadEntregada),
+            precioUnitario: aDecimal(cambio.precioUnitarioEntregado),
+          },
     saldoResultante: aDecimal(cambio.saldoResultante),
+    montoReembolsado: cambio.montoReembolsado === null ? null : aDecimal(cambio.montoReembolsado),
     medioPago:
       cambio.idMedioPago === null || cambio.medioPago === null
         ? null

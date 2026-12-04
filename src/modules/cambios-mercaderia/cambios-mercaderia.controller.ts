@@ -8,12 +8,14 @@ import {
   consultarCambioSchema,
   consultarHistorialCambiosSchema,
   registrarCambioSchema,
+  registrarReembolsoSchema,
 } from "./cambios-mercaderia.schemas.js";
 import {
   anularCambio,
   consultarCambio,
   consultarHistorialCambios,
   registrarCambio,
+  registrarReembolso,
 } from "./cambios-mercaderia.service.js";
 
 // --- FUNCIONES AUXILIARES ---
@@ -97,6 +99,37 @@ export async function postRegistrarCambio(req: Request, res: Response): Promise<
   } catch (errorCapturado) {
     // Los errores de negocio (objetos puros) se traducen a su código HTTP;
     // cualquier otro valor (BD caída, bug) no pasa la guarda y sube a Express
+    if (responderErrorNegocio(res, errorCapturado)) {
+      return;
+    }
+    throw errorCapturado;
+  }
+}
+
+/**
+ * Handler de `POST /api/cambios-mercaderia/reembolsos`: registra la devolución de un producto con reembolso del dinero.
+ * Valida el body y delega en el service. No contiene reglas de negocio. El usuario es el del token.
+ * Respuestas: 201 si se registra; 400 si el body es inválido o falla una regla de datos; 404 si el producto, la venta o
+ * el medio de pago no existen; 409 si la venta no está pagada o fue fiada, se excede lo devolvible, no queda monto para
+ * devolver o no hay caja abierta. Todo error trae además `codigo`.
+ */
+export async function postRegistrarReembolso(req: Request, res: Response): Promise<void> {
+  // En Express 5 un POST sin body deja `req.body` en undefined: se trata como objeto vacío para que los errores
+  // salgan con el nombre de cada campo faltante
+  const parseo = registrarReembolsoSchema.safeParse(req.body ?? {});
+  if (!parseo.success) {
+    res.status(400).json(construirRespuestaValidacionConCodigo("Datos de reembolso inválidos", parseo.error.issues));
+    return;
+  }
+
+  // La sesión ya fue verificada por requerirRol: aquí solo se lee para identificar al usuario
+  const sesion = res.locals.sesion as SesionAutenticada;
+
+  try {
+    const resultado = await registrarReembolso({ ...parseo.data, idUsuario: sesion.idUsuario });
+    res.status(201).json(resultado);
+  } catch (errorCapturado) {
+    // Los errores de negocio (objetos puros) se traducen; cualquier otro valor sube a Express
     if (responderErrorNegocio(res, errorCapturado)) {
       return;
     }

@@ -51,6 +51,40 @@ const pesoDevueltoSchema = z
   .max(CANTIDAD_MAXIMA, `El peso devuelto no puede superar ${CANTIDAD_MAXIMA}`)
   .refine(conDecimalesMaximos(3), "El peso devuelto admite hasta 3 decimales");
 
+// --- CAMPOS COMPARTIDOS POR EL CAMBIO Y EL REEMBOLSO ---
+
+/** El artículo que devuelve el cliente: se describe igual en un cambio y en un reembolso. */
+const camposArticuloDevuelto = {
+  idProductoDevuelto: z.number().int().positive().max(ID_PRODUCTO_MAXIMO),
+  /** Unidades devueltas; con bolsa abierta son bolsas enteras. */
+  cantidadDevuelta: cantidadSchema,
+  /** Bolsa abierta: el contenido se suma al granel del producto devuelto. */
+  esBolsaAbierta: z.boolean().default(false),
+  /** Kilos que se devuelven de la bolsa abierta (el total, si son varias bolsas); sin él se usa el peso nominal. */
+  pesoDevuelto: pesoDevueltoSchema.optional(),
+};
+
+/** Texto del motivo; el front lo arma a partir del motivo elegido. Se recorta antes de medirlo. */
+const motivoCambioSchema = z
+  .string({ error: "El motivo del cambio es obligatorio y debe ser texto" })
+  .trim()
+  .min(1, "El motivo del cambio no puede estar vacío")
+  .max(MOTIVO_CAMBIO_LONGITUD_MAXIMA, `El motivo del cambio admite hasta ${MOTIVO_CAMBIO_LONGITUD_MAXIMA} caracteres`);
+
+/** Informar el peso sin marcar bolsa abierta se rechaza: descartarlo en silencio dejaría ingresar al stock otra cantidad. */
+function validarPesoSoloConBolsaAbierta(
+  devolucion: { pesoDevuelto?: number | undefined; esBolsaAbierta: boolean },
+  contexto: z.RefinementCtx,
+): void {
+  if (devolucion.pesoDevuelto !== undefined && !devolucion.esBolsaAbierta) {
+    contexto.addIssue({
+      code: "custom",
+      path: ["pesoDevuelto"],
+      message: "El peso devuelto solo se informa con bolsa abierta",
+    });
+  }
+}
+
 // --- ESQUEMA PRINCIPAL ---
 
 /**
@@ -65,13 +99,7 @@ export const registrarCambioSchema = z
   .object({
     /** Ticket de la venta que originó el cambio; sin él, el cambio es aislado. */
     idVentaOriginal: z.number().int().positive().max(ID_VENTA_MAXIMO).optional(),
-    idProductoDevuelto: z.number().int().positive().max(ID_PRODUCTO_MAXIMO),
-    /** Unidades devueltas; con bolsa abierta son bolsas enteras. */
-    cantidadDevuelta: cantidadSchema,
-    /** Bolsa abierta: el contenido se suma al granel del producto devuelto. */
-    esBolsaAbierta: z.boolean().default(false),
-    /** Kilos que se devuelven de la bolsa abierta (el total, si son varias bolsas); sin él se usa el peso nominal. */
-    pesoDevuelto: pesoDevueltoSchema.optional(),
+    ...camposArticuloDevuelto,
     idProductoEntregado: z.number().int().positive().max(ID_PRODUCTO_MAXIMO),
     cantidadEntregada: cantidadSchema,
     /** Obligatorio solo si el saldo es mayor a 0; con saldo 0 se ignora. */
@@ -83,23 +111,28 @@ export const registrarCambioSchema = z
       .max(MONTO_RECIBIDO_MAXIMO)
       .refine(conDecimalesMaximos(2), "El monto recibido admite hasta 2 decimales")
       .optional(),
-    /** Texto del motivo del cambio; el front lo arma a partir del motivo elegido. Se recorta antes de medirlo. */
-    motivoCambio: z
-      .string({ error: "El motivo del cambio es obligatorio y debe ser texto" })
-      .trim()
-      .min(1, "El motivo del cambio no puede estar vacío")
-      .max(MOTIVO_CAMBIO_LONGITUD_MAXIMA, `El motivo del cambio admite hasta ${MOTIVO_CAMBIO_LONGITUD_MAXIMA} caracteres`),
+    motivoCambio: motivoCambioSchema,
   })
-  // Informar el peso sin marcar bolsa abierta se rechaza: descartarlo en silencio dejaría ingresar al stock otra cantidad
-  .superRefine((cambio, contexto) => {
-    if (cambio.pesoDevuelto !== undefined && !cambio.esBolsaAbierta) {
-      contexto.addIssue({
-        code: "custom",
-        path: ["pesoDevuelto"],
-        message: "El peso devuelto solo se informa con bolsa abierta",
-      });
-    }
-  });
+  .superRefine(validarPesoSoloConBolsaAbierta);
+
+// --- ESQUEMA DEL REEMBOLSO ---
+
+/**
+ * Contrato de entrada de `POST /api/cambios-mercaderia/reembolsos`: el cliente devuelve un producto de una venta,
+ * no se lleva nada y recibe el dinero. La venta y el medio de pago son obligatorios.
+ * No viajan el monto (lo calcula el servidor sobre lo pagado) ni el producto entregado (no hay): como el objeto no es
+ * estricto, si llegan se descartan sin error, igual que `idUsuario`.
+ */
+export const registrarReembolsoSchema = z
+  .object({
+    /** Venta de la que sale el producto devuelto: sin ella no se sabe cuánto se pagó. */
+    idVentaOriginal: z.number().int().positive().max(ID_VENTA_MAXIMO),
+    ...camposArticuloDevuelto,
+    /** Con qué medio se devuelve el dinero: cualquiera activo, aunque no sea el de la venta. */
+    idMedioPago: z.number().int().positive().max(ID_MEDIO_PAGO_MAXIMO),
+    motivoCambio: motivoCambioSchema,
+  })
+  .superRefine(validarPesoSoloConBolsaAbierta);
 
 // --- CONSULTA DE HISTORIAL: CONSTANTES ---
 

@@ -19,12 +19,15 @@ export const CODIGOS_ERROR_CAMBIO = [
   "PLAZO_VENCIDO",
   "CAMBIO_YA_ANULADO",
   "STOCK_INSUFICIENTE_PARA_REVERTIR",
+  // Solo del reembolso; va al final para no mover los códigos anteriores
+  "SIN_MONTO_REEMBOLSABLE",
 ] as const;
 
 /**
  * Código con el que el front distingue el caso de un rechazo sin leer el texto del mensaje.
- * Es el enum `CodigoErrorCambio` del front; los tres últimos valores (`PLAZO_VENCIDO`, `CAMBIO_YA_ANULADO` y
- * `STOCK_INSUFICIENTE_PARA_REVERTIR`) corresponden a la anulación de un cambio (baja y modificación).
+ * Es el enum `CodigoErrorCambio` del front. `PLAZO_VENCIDO`, `CAMBIO_YA_ANULADO` y
+ * `STOCK_INSUFICIENTE_PARA_REVERTIR` corresponden a la anulación de un cambio (baja y modificación);
+ * `SIN_MONTO_REEMBOLSABLE` es del reembolso y el front todavía no lo tiene.
  * El enum del front no tiene valores propios para "producto inexistente" ni "medio de pago inexistente":
  * esos 404 salen como `DATOS_INVALIDOS`.
  */
@@ -126,6 +129,14 @@ export function crearErrorSinCajaParaAnularCambio(): ErrorNegocioCambio {
     409,
     "SIN_CAJA_ABIERTA",
   );
+}
+
+/**
+ * Crea el error de anular un reembolso cuando no hay ninguna caja abierta: el dinero devuelto vuelve a la caja.
+ * Usa 409 porque el pedido es válido pero choca con el estado actual de la caja.
+ */
+export function crearErrorSinCajaParaAnularReembolso(): ErrorNegocioCambio {
+  return crearErrorNegocioCambio("No hay una caja abierta para anular un reembolso", 409, "SIN_CAJA_ABIERTA");
 }
 
 /**
@@ -243,6 +254,46 @@ export function crearErrorCantidadExcedeVenta(
   );
 }
 
+// --- FÁBRICAS: REEMBOLSO ---
+
+/**
+ * Crea el error de reembolsar sobre una venta anulada.
+ * Usa 409 porque el pedido es válido pero choca con el estado actual de la venta.
+ */
+export function crearErrorReembolsoVentaAnulada(idVenta: number): ErrorNegocioCambio {
+  return crearErrorNegocioCambio(`La venta ${idVenta} está anulada: no admite reembolso`, 409, "VENTA_NO_VINCULABLE");
+}
+
+/**
+ * Crea el error de reembolsar sobre una venta que todavía no se pagó. A diferencia del cambio, no propone liquidar
+ * el fiado: una venta fiada tampoco admite reembolso después de cobrada.
+ */
+export function crearErrorReembolsoVentaPendientePago(idVenta: number): ErrorNegocioCambio {
+  return crearErrorNegocioCambio(
+    `La venta ${idVenta} está pendiente de pago: no hay dinero para reembolsar`,
+    409,
+    "VENTA_NO_VINCULABLE",
+  );
+}
+
+/** Crea el error de reembolsar sobre una venta que se vendió al fiado, aunque ya esté cobrada (409). */
+export function crearErrorReembolsoVentaFiada(idVenta: number): ErrorNegocioCambio {
+  return crearErrorNegocioCambio(`La venta ${idVenta} fue fiada: no admite reembolso`, 409, "VENTA_NO_VINCULABLE");
+}
+
+/**
+ * Crea el error de que no quede dinero para devolver: la venta no tiene pagos, ya se reembolsó todo lo pagado o la
+ * parte que corresponde a lo devuelto es de menos de un centavo.
+ */
+export function crearErrorSinMontoReembolsable(idVenta: number): ErrorNegocioCambio {
+  return crearErrorNegocioCambio(`No queda monto para reembolsar de la venta ${idVenta}`, 409, "SIN_MONTO_REEMBOLSABLE");
+}
+
+/** Crea el error de registrar un reembolso sin ninguna caja abierta (409, como en el cambio). */
+export function crearErrorSinCajaParaReembolso(): ErrorNegocioCambio {
+  return crearErrorNegocioCambio("No hay una caja abierta para registrar el reembolso", 409, "SIN_CAJA_ABIERTA");
+}
+
 // --- FÁBRICAS: BOLSA ABIERTA Y PESO DEVUELTO ---
 
 /**
@@ -286,12 +337,12 @@ export function crearErrorValorExcedeMaximo(descripcion: string): ErrorNegocioCa
 // --- FÁBRICAS: SALDO, MEDIO DE PAGO Y COBRO EN EFECTIVO ---
 
 /**
- * Crea el error de un saldo negativo: el artículo entregado vale menos que el devuelto y no hay reembolsos.
+ * Crea el error de un saldo negativo: el artículo entregado vale menos que el devuelto y un cambio no devuelve dinero.
  * @param saldo Saldo calculado, ya formateado.
  */
 export function crearErrorSaldoNegativo(saldo: string): ErrorNegocioCambio {
   return crearErrorNegocioCambio(
-    `El saldo es negativo (${saldo}): no se admiten reembolsos, el artículo entregado debe valer al menos lo devuelto`,
+    `El saldo es negativo (${saldo}): un cambio no devuelve dinero, el artículo entregado debe valer al menos lo devuelto`,
     400,
     "SALDO_NEGATIVO",
   );
