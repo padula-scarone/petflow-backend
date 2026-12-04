@@ -73,7 +73,7 @@ export type VentaPersistida = {
   fechaEstimadaPago: string | null;
   /** Dirección de envío releída de la base al guardar; nula con retiro. */
   direccionEnvio: string | null;
-  /** Destinatario del envío releído de la base al guardar; nulo con retiro o si no se indicó. */
+  /** Destinatario del envío releído de la base al guardar; nulo con retiro. */
   destinatarioEnvio: string | null;
   // Suma la fecha y el horario de entrega releídos de la base
 } & FechaHorarioEntrega;
@@ -202,7 +202,7 @@ export async function registrarVentaAtomica(
         modalidadEntrega: input.modalidadEntrega,
         // El esquema Zod garantiza que existe si y solo si la modalidad es ENVIO (ya viene recortada)
         direccionEnvio: input.direccionEnvio ?? null,
-        // Opcional con ENVIO y ausente con RETIRO (lo garantiza el esquema Zod); ya viene recortado
+        // El esquema Zod garantiza que existe si y solo si la modalidad es ENVIO (ya viene recortado)
         destinatarioEnvio: input.destinatarioEnvio ?? null,
         // Columnas date y time: se escriben en UTC para que no corran ni el día ni la hora. Omitido o null se guarda
         // nulo, sin completar valores por defecto (sin horas significa todo el día)
