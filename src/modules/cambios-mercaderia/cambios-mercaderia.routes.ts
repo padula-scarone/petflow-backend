@@ -5,6 +5,7 @@ import {
   getConsultarHistorialCambios,
   postAnularCambio,
   postRegistrarCambio,
+  postRegistrarReembolso,
 } from "./cambios-mercaderia.controller.js";
 
 // --- RUTAS ---
@@ -14,6 +15,9 @@ export const cambiosMercaderiaRouter = Router();
 
 // POST /api/cambios-mercaderia: registrar un cambio posventa (con o sin ticket vinculado). Requiere sesión validada y caja abierta (CUB 1.4)
 cambiosMercaderiaRouter.post("/", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), postRegistrarCambio);
+
+// POST /api/cambios-mercaderia/reembolsos: devolver un producto de una venta y recibir el dinero, sin llevarse otro. Mismos roles que el cambio; exige caja abierta
+cambiosMercaderiaRouter.post("/reembolsos", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), postRegistrarReembolso);
 
 // GET /api/cambios-mercaderia: historial paginado con filtros (fecha, producto, estado, vínculo, medio de pago). Requiere sesión validada; no exige caja abierta
 cambiosMercaderiaRouter.get("/", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), getConsultarHistorialCambios);

@@ -27,6 +27,10 @@ import {
   crearErrorProductoEntregadoInactivo,
   crearErrorProductoNoExiste,
   crearErrorProductoNoFiguraEnVenta,
+  crearErrorReembolsoVentaAnulada,
+  crearErrorReembolsoVentaFiada,
+  crearErrorReembolsoVentaPendientePago,
+  crearErrorSinMontoReembolsable,
   crearErrorSaldoNegativo,
   crearErrorValorExcedeMaximo,
   crearErrorVentaOriginalAnulada,
@@ -38,6 +42,7 @@ import {
   buscarDetalleCambio,
   buscarHistorialCambios,
   registrarCambioAtomico,
+  registrarReembolsoAtomico,
 } from "./cambios-mercaderia.repository.js";
 import type {
   AnularCambioInput,
@@ -54,17 +59,25 @@ import type {
   ConsultarHistorialCambiosInput,
   ConsultarHistorialCambiosResponse,
   DecisionAnulacionCambio,
+  DetalleVentaLeido,
+  DetalleVentaParaReembolso,
   EstadoCambioHistorial,
   FilaHistorialCambio,
   FiltroHistorialCambios,
   IngresoAlStockCalculado,
   LecturaCambio,
+  LecturaReembolso,
+  MedioPagoParaCambio,
   OperacionReversionStock,
   ProductoParaCambio,
+  ReembolsoCalculado,
   RegistrarCambioInput,
   RegistrarCambioResponse,
+  RegistrarReembolsoInput,
+  ResultadoAltaReembolso,
   TipoCambio,
   VentaOriginalLeida,
+  VentaParaReembolso,
 } from "./cambios-mercaderia.types.js";
 
 // --- CONSTANTES ---
@@ -102,6 +115,135 @@ export async function registrarCambio(input: RegistrarCambioInput): Promise<Regi
     // Los campos planos van primero: si el detalle repite un nombre (idCambio, fechaHora, estado, saldoResultante), prevalece el detalle
     cambio: { ...convertirCamposPlanosDelCambio(persistido), ...construirDetalleCambio(detalle) },
   };
+}
+
+/**
+ * Registra un reembolso: el cliente devuelve un producto de una venta, no se lleva nada y recibe el dinero.
+ * Igual que el alta de un cambio, el cálculo puro se inyecta al repositorio para que corra dentro de la transacción.
+ * @param input Cuerpo ya validado por Zod más el usuario del token.
+ * @returns La misma forma que el alta de un cambio, con `tipo` REEMBOLSO y los datos del entregado en nulo.
+ * @throws {ErrorNegocioCambio} Si alguna regla de negocio no se cumple (nada queda escrito).
+ */
+export async function registrarReembolso(input: RegistrarReembolsoInput): Promise<RegistrarCambioResponse> {
+  const resultado = await registrarReembolsoAtomico(input, (lectura) => calcularReembolso(input, lectura));
+
+  return {
+    exito: true,
+    mensaje: "Reembolso registrado y stock actualizado",
+    // El reloj se toma después de confirmar la transacción, igual que en el alta de un cambio
+    fechaHoraServidor: new Date().toISOString(),
+    cambio: { ...convertirCamposPlanosDelReembolso(input, resultado), ...construirDetalleCambio(resultado.detalle) },
+  };
+}
+
+// --- CÁLCULO PURO DEL REEMBOLSO ---
+
+/**
+ * Aplica todas las reglas de negocio de un reembolso sin acceder a la base de datos.
+ * El orden de las comprobaciones es parte del contrato: 404 (producto, venta), 400 (cantidad, bolsa abierta y peso),
+ * 409 (venta anulada, pendiente de pago o fiada), 400 (producto ausente en el ticket), 409 (cantidad), 409 (sin monto)
+ * y por último el medio de pago (404, 400). La falta de caja la resuelve el repositorio después de este cálculo.
+ * @param input Cuerpo validado del reembolso.
+ * @param lectura Recursos leídos de la BD dentro de la transacción.
+ * @returns Cantidades, producto que recibe el ingreso, monto a devolver y medio, listos para persistir.
+ * @throws {ErrorNegocioCambio} Según la regla que falle. Se lanza como objeto puro, no como Error.
+ */
+export function calcularReembolso(input: RegistrarReembolsoInput, lectura: LecturaReembolso): ReembolsoCalculado {
+  // --- RECURSOS ---
+  const { devuelto, ventaOriginal } = lectura;
+  if (devuelto === null) {
+    throw crearErrorProductoNoExiste(input.idProductoDevuelto);
+  }
+  if (ventaOriginal === null) {
+    throw crearErrorVentaOriginalNoExiste(input.idVentaOriginal);
+  }
+
+  // --- CANTIDAD E INGRESO AL STOCK ---
+  // El devuelto puede estar inactivo, igual que en un cambio
+  const cantidadDevuelta = redondearACantidad(aDecimal(input.cantidadDevuelta));
+  validarCantidadEntera(devuelto, cantidadDevuelta);
+  const ingreso = calcularIngresoAlStock(input, devuelto, cantidadDevuelta);
+
+  // --- VENTA PAGADA ---
+  // El estado va antes que la marca de fiada: un fiado sin cobrar informa que está pendiente
+  if (ventaOriginal.estado === "ANULADA") {
+    throw crearErrorReembolsoVentaAnulada(ventaOriginal.idVenta);
+  }
+  if (ventaOriginal.estado === "PENDIENTE_PAGO") {
+    throw crearErrorReembolsoVentaPendientePago(ventaOriginal.idVenta);
+  }
+  if (ventaOriginal.esFiada) {
+    throw crearErrorReembolsoVentaFiada(ventaOriginal.idVenta);
+  }
+
+  // --- CANTIDAD DISPONIBLE Y MONTO ---
+  const { lineas, precioUnitario } = validarCantidadDisponible(
+    ventaOriginal.detalles,
+    ventaOriginal.idVenta,
+    devuelto.idProducto,
+    cantidadDevuelta,
+    lectura.cantidadYaDevuelta,
+  );
+  const montoReembolsado = calcularMontoReembolsable(
+    ventaOriginal,
+    lineas,
+    cantidadDevuelta,
+    ingreso,
+    lectura.montoYaReembolsado,
+  );
+  if (!montoReembolsado.gt(0)) {
+    throw crearErrorSinMontoReembolsable(ventaOriginal.idVenta);
+  }
+
+  return {
+    cantidadDevuelta,
+    idProductoStockIngresado: ingreso.idProductoStockIngresado,
+    cantidadStockIngresado: ingreso.cantidadStockIngresado,
+    precioUnitarioDevuelto: precioUnitario,
+    montoReembolsado,
+    idMedioPago: validarMedioPago(input.idMedioPago, lectura.medioPago).idMedioPago,
+  };
+}
+
+/**
+ * Calcula cuánto de lo pagado corresponde a lo devuelto:
+ * `pagado × (subtotal del producto ÷ subtotal de la venta) × (unidades devueltas ÷ unidades vendidas)`.
+ * Así el descuento manual y el recargo o descuento del medio se reparten en proporción. Con bolsa abierta, las
+ * unidades devueltas son la fracción `peso devuelto ÷ peso nominal`. Se multiplica primero, se divide una sola vez y
+ * se redondea una sola vez a centavos. El resultado nunca supera lo pagado menos lo ya reembolsado de la venta: el
+ * redondeo de varias devoluciones parciales no puede devolver de más (sí puede quedar un centavo sin devolver).
+ * Ejemplo: dos productos de 5000 pagados 9000 → devolver uno reembolsa 4500.
+ * @param venta Totales de la venta: lo pagado y el subtotal bruto.
+ * @param lineas Líneas de la venta con el producto devuelto (más de una solo en datos antiguos).
+ * @param ingreso Peso devuelto (en `cantidadStockIngresado`) y peso nominal de una bolsa, si es bolsa abierta.
+ * @returns El monto en pesos; 0 si no queda nada para devolver.
+ */
+function calcularMontoReembolsable(
+  venta: Pick<VentaParaReembolso, "totalPagado" | "subtotalBruto">,
+  lineas: DetalleVentaParaReembolso[],
+  cantidadDevuelta: Decimal,
+  ingreso: IngresoAlStockCalculado,
+  montoYaReembolsado: Decimal,
+): Decimal {
+  const cantidadVendida = lineas.reduce((suma, linea) => suma.plus(linea.cantidad), new Decimal(0));
+  const subtotalDelProducto = lineas.reduce((suma, linea) => suma.plus(linea.subtotal), new Decimal(0));
+  // Una venta sin importe no tiene nada para devolver (y así no se divide por cero)
+  if (!venta.subtotalBruto.gt(0) || !cantidadVendida.gt(0)) {
+    return new Decimal(0);
+  }
+
+  const unidades = ingreso.pesoNominalUnitario === null ? cantidadDevuelta : ingreso.cantidadStockIngresado;
+  const pesoPorUnidad = ingreso.pesoNominalUnitario ?? new Decimal(1);
+  const proporcional = redondearAMoneda(
+    venta.totalPagado
+      .mul(subtotalDelProducto)
+      .mul(unidades)
+      .div(cantidadVendida.mul(venta.subtotalBruto).mul(pesoPorUnidad)),
+  );
+
+  const sinReembolsar = venta.totalPagado.minus(montoYaReembolsado);
+  const disponible = sinReembolsar.isNegative() ? new Decimal(0) : sinReembolsar;
+  return proporcional.gt(disponible) ? disponible : proporcional;
 }
 
 // --- CÁLCULO PURO ---
@@ -197,7 +339,7 @@ function validarCantidadEntera(producto: ProductoParaCambio, cantidad: Decimal):
  * @throws {ErrorNegocioCambio} 400 si el producto no admite bolsa abierta, si el peso es inválido o si los kilos no entran en la columna.
  */
 function calcularIngresoAlStock(
-  input: RegistrarCambioInput,
+  input: Pick<RegistrarCambioInput, "esBolsaAbierta" | "pesoDevuelto">,
   devuelto: ProductoParaCambio,
   cantidadDevuelta: Decimal,
 ): IngresoAlStockCalculado {
@@ -258,25 +400,48 @@ function validarVentaOriginal(
     throw crearErrorVentaOriginalPendientePago();
   }
 
-  const detallesDelProducto = ventaOriginal.detalles.filter((detalle) => detalle.idProducto === idProductoDevuelto);
-  const primerDetalle = detallesDelProducto[0];
+  return validarCantidadDisponible(
+    ventaOriginal.detalles,
+    ventaOriginal.idVenta,
+    idProductoDevuelto,
+    cantidadDevuelta,
+    cantidadYaDevuelta,
+  ).precioUnitario;
+}
+
+/**
+ * Comprueba que el producto figure en la venta y que la cantidad no supere lo vendido menos lo ya devuelto.
+ * La comparten el cambio y el reembolso: los dos descuentan del mismo disponible del ticket.
+ * Si el producto figura en más de un detalle (datos antiguos), se suman las cantidades y se toma el precio del primero.
+ * @returns Las líneas del producto y el precio unitario de la primera.
+ * @throws {ErrorNegocioCambio} Producto ausente (400) o cantidad excedida (409).
+ */
+function validarCantidadDisponible<Detalle extends DetalleVentaLeido>(
+  detalles: Detalle[],
+  idVenta: number,
+  idProductoDevuelto: number,
+  cantidadDevuelta: Decimal,
+  cantidadYaDevuelta: Decimal,
+): { lineas: Detalle[]; precioUnitario: Decimal } {
+  const lineas = detalles.filter((detalle) => detalle.idProducto === idProductoDevuelto);
+  const primerDetalle = lineas[0];
   if (primerDetalle === undefined) {
-    throw crearErrorProductoNoFiguraEnVenta(idProductoDevuelto, ventaOriginal.idVenta);
+    throw crearErrorProductoNoFiguraEnVenta(idProductoDevuelto, idVenta);
   }
 
-  const cantidadVendida = detallesDelProducto.reduce((suma, detalle) => suma.plus(detalle.cantidad), new Decimal(0));
+  const cantidadVendida = lineas.reduce((suma, detalle) => suma.plus(detalle.cantidad), new Decimal(0));
   const cantidadRestante = cantidadVendida.minus(cantidadYaDevuelta);
   // Con datos inconsistentes (más devuelto que vendido) lo disponible es 0, nunca negativo
   const cantidadDisponible = cantidadRestante.isNegative() ? new Decimal(0) : cantidadRestante;
   if (cantidadDevuelta.gt(cantidadDisponible)) {
     throw crearErrorCantidadExcedeVenta(
       idProductoDevuelto,
-      ventaOriginal.idVenta,
+      idVenta,
       formatearCantidad(cantidadDevuelta),
       formatearCantidad(cantidadDisponible),
     );
   }
-  return primerDetalle.precioUnitario;
+  return { lineas, precioUnitario: primerDetalle.precioUnitario };
 }
 
 /** Precio unitario × cantidad, redondeado a centavos. El producto es exacto: no hay desborde posible. */
@@ -344,16 +509,25 @@ function resolverCobro(
   if (input.idMedioPago === undefined) {
     throw crearErrorMedioPagoRequerido(saldo.toFixed(2));
   }
-  if (lectura.medioPago === null) {
-    throw crearErrorMedioPagoNoExiste(input.idMedioPago);
-  }
-  if (!lectura.medioPago.activo) {
-    throw crearErrorMedioPagoInactivo(input.idMedioPago);
-  }
+  const medioPago = validarMedioPago(input.idMedioPago, lectura.medioPago);
   return {
-    idMedioPago: lectura.medioPago.idMedioPago,
-    ...calcularMontoRecibidoYVueltoCambio(lectura.medioPago.idMedioPago, lectura.medioPago.tipo, input.montoRecibido, saldo),
+    idMedioPago: medioPago.idMedioPago,
+    ...calcularMontoRecibidoYVueltoCambio(medioPago.idMedioPago, medioPago.tipo, input.montoRecibido, saldo),
   };
+}
+
+/**
+ * Exige que el medio de pago pedido exista y esté activo.
+ * @throws {ErrorNegocioCambio} 404 si no existe; 400 si está inactivo.
+ */
+function validarMedioPago(idMedioPago: number, medioPago: MedioPagoParaCambio | null): MedioPagoParaCambio {
+  if (medioPago === null) {
+    throw crearErrorMedioPagoNoExiste(idMedioPago);
+  }
+  if (!medioPago.activo) {
+    throw crearErrorMedioPagoInactivo(idMedioPago);
+  }
+  return medioPago;
 }
 
 /**
@@ -409,6 +583,26 @@ function convertirCamposPlanosDelCambio(cambio: CambioPersistido): Omit<CambioRe
     cantidadEntregada: formatearCantidad(cambio.cantidadEntregada),
     precioUnitarioEntregado: formatearImporte(cambio.precioUnitarioEntregado),
     idMedioPago: cambio.idMedioPago,
+  };
+}
+
+/** Campos planos del alta de un reembolso, con la misma forma que los de un cambio: lo entregado queda en nulo. */
+function convertirCamposPlanosDelReembolso(
+  input: RegistrarReembolsoInput,
+  { persistido }: ResultadoAltaReembolso,
+): Omit<CambioRegistrado, keyof CambioDetalle> {
+  return {
+    idVentaOriginal: input.idVentaOriginal,
+    idProductoDevuelto: input.idProductoDevuelto,
+    cantidadDevuelta: formatearCantidad(persistido.cantidadDevuelta),
+    esBolsaAbierta: input.esBolsaAbierta,
+    precioUnitarioDevuelto: formatearImporte(persistido.precioUnitarioDevuelto),
+    idProductoStockIngresado: persistido.idProductoStockIngresado,
+    cantidadStockIngresado: formatearCantidad(persistido.cantidadStockIngresado),
+    idProductoEntregado: null,
+    cantidadEntregada: null,
+    precioUnitarioEntregado: null,
+    idMedioPago: persistido.idMedioPago,
   };
 }
 

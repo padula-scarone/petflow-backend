@@ -10,6 +10,7 @@ import type {
   consultarHistorialCambiosSchema,
   ESTADOS_CAMBIO_HISTORIAL,
   registrarCambioSchema,
+  registrarReembolsoSchema,
   VINCULOS_CAMBIO_HISTORIAL,
 } from "./cambios-mercaderia.schemas.js";
 
@@ -20,6 +21,15 @@ export type RegistrarCambioCuerpo = z.infer<typeof registrarCambioSchema>;
 
 /** Entrada completa del alta: el cuerpo del request más el usuario, que viene del token ya verificado. */
 export type RegistrarCambioInput = RegistrarCambioCuerpo & {
+  /** Usuario de la sesión; nunca se toma del body. */
+  idUsuario: number;
+};
+
+/** Cuerpo validado de `POST /api/cambios-mercaderia/reembolsos`, inferido del esquema Zod. */
+export type RegistrarReembolsoCuerpo = z.infer<typeof registrarReembolsoSchema>;
+
+/** Entrada completa del reembolso: el cuerpo del request más el usuario del token. */
+export type RegistrarReembolsoInput = RegistrarReembolsoCuerpo & {
   /** Usuario de la sesión; nunca se toma del body. */
   idUsuario: number;
 };
@@ -100,6 +110,52 @@ export type LecturaCambio = {
   medioPago: MedioPagoParaCambio | null;
 };
 
+// --- DATOS LEÍDOS PARA UN REEMBOLSO ---
+
+/** Detalle de la venta para un reembolso: suma el subtotal, base del prorrateo de lo pagado. */
+export type DetalleVentaParaReembolso = DetalleVentaLeido & {
+  /** Subtotal de la línea, sin descuento manual ni ajuste del medio de pago. */
+  subtotal: Decimal;
+};
+
+/** Venta leída para un reembolso. */
+export type VentaParaReembolso = {
+  idVenta: number;
+  estado: EstadoVentaOriginal;
+  /** Se vendió al fiado, esté o no cobrada (criterio en `leerVentaParaReembolso`). */
+  esFiada: boolean;
+  /** Suma de los subtotales, antes del descuento manual. */
+  subtotalBruto: Decimal;
+  /** Lo que el cliente pagó de verdad: suma de `monto_final` de sus pagos, con descuento manual y ajuste del medio. */
+  totalPagado: Decimal;
+  detalles: DetalleVentaParaReembolso[];
+};
+
+/** Lo que el repository lee dentro de la transacción para el cálculo del reembolso. `null` = no existe. */
+export type LecturaReembolso = {
+  devuelto: ProductoParaCambio | null;
+  ventaOriginal: VentaParaReembolso | null;
+  /** Suma de lo devuelto en cambios y reembolsos ACTIVOS de esa venta y ese producto. */
+  cantidadYaDevuelta: Decimal;
+  /** Suma de los reembolsos ACTIVOS de la venta, de todos sus productos. */
+  montoYaReembolsado: Decimal;
+  medioPago: MedioPagoParaCambio | null;
+};
+
+/** Resultado de `calcularReembolso`, listo para persistir. */
+export type ReembolsoCalculado = {
+  cantidadDevuelta: Decimal;
+  /** Producto que recibe el ingreso: el mismo devuelto, o su granel si es bolsa abierta. */
+  idProductoStockIngresado: number;
+  /** Unidades del producto ingresado, o kilos si ingresa a granel. */
+  cantidadStockIngresado: Decimal;
+  /** Precio unitario del ticket; con bolsa abierta es el precio de la bolsa. */
+  precioUnitarioDevuelto: Decimal;
+  /** Dinero a devolver, redondeado a centavos y siempre mayor a 0. */
+  montoReembolsado: Decimal;
+  idMedioPago: number;
+};
+
 // --- RESULTADO DEL CÁLCULO ---
 
 /** Resultado completo de `calcularCambio`, listo para persistir. */
@@ -138,6 +194,12 @@ export type IngresoAlStockCalculado = Pick<CambioCalculado, "idProductoStockIngr
 };
 
 // --- DATOS PERSISTIDOS Y RESPUESTA HTTP ---
+
+/** Resultado de la transacción del reembolso: lo calculado y el registro releído. */
+export type ResultadoAltaReembolso = {
+  persistido: ReembolsoCalculado;
+  detalle: CambioDetalleLeido;
+};
 
 /** Datos del cambio ya guardado que necesita el service para armar la respuesta. */
 export type CambioPersistido = CambioCalculado & {
