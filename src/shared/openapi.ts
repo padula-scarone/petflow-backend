@@ -32,7 +32,13 @@ import {
   ID_DEUDOR_MAXIMO,
   NOMBRE_COMPLETO_LONGITUD_MAXIMA,
 } from "../modules/deudores/deudores.schemas.js";
-import { consultarProductosSchema, BUSQUEDA_LONGITUD_MAXIMA } from "../modules/inventario/inventario.schemas.js";
+import {
+  consultarProductosSchema,
+  BUSQUEDA_LONGITUD_MAXIMA,
+  CANTIDAD_MAXIMA_MAS_VENDIDOS,
+  CANTIDAD_MAXIMA_VENDIDOS_RECIEN,
+  DIAS_VENTANA_MAS_VENDIDOS,
+} from "../modules/inventario/inventario.schemas.js";
 import {
   CANTIDAD_POR_PAGINA_MAXIMA,
   anularVentaCuerpoSchema,
@@ -1465,6 +1471,29 @@ const productosConsultados = {
   required: ["exito", "productos"],
 };
 
+/** Respuesta exitosa de `GET /api/productos/sugerencias` (ver `ConsultarSugerenciasResponse`). */
+const sugerenciasConsultadas = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    masVendidos: {
+      type: "array",
+      maxItems: CANTIDAD_MAXIMA_MAS_VENDIDOS,
+      items: { type: "integer" },
+      example: [38, 44, 12],
+      description: "Ids de producto, en orden de mostrado; puede venir vacía",
+    },
+    vendidosRecien: {
+      type: "array",
+      maxItems: CANTIDAD_MAXIMA_VENDIDOS_RECIEN,
+      items: { type: "integer" },
+      example: [7, 21],
+      description: "Ids de producto, del vendido más recientemente al más antiguo, sin repetir los de `masVendidos`; puede venir vacía",
+    },
+  },
+  required: ["exito", "masVendidos", "vendidosRecien"],
+};
+
 /** Respuesta exitosa de `GET /api/medios-pago` (ver `ListarMediosPagoResponse`). */
 const mediosPagoListados = {
   type: "object",
@@ -2277,6 +2306,28 @@ export const openapiDocument = {
           "400": {
             description: "`busqueda` de más de 100 caracteres o repetida",
             content: { "application/json": { schema: errorValidacionBusquedaProductos } },
+          },
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/productos/sugerencias": {
+      get: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Sugerir productos para registrar una venta",
+        description:
+          "Devuelve ids de producto para ofrecer sin que el vendedor escriba. Sin parámetros ni body (si llegan se ignoran). " +
+          "Cuentan las ventas COMPLETADA y PENDIENTE_PAGO (no las ANULADA), fechadas por `fechaHora`; lo entregado en un cambio de mercadería no cuenta. " +
+          `\`masVendidos\`: hasta ${CANTIDAD_MAXIMA_MAS_VENDIDOS} productos según en cuántas ventas distintas aparecieron en las últimas ${DIAS_VENTANA_MAS_VENDIDOS} x 24 horas ` +
+          "(no se suman cantidades); desempate por la venta más reciente y después por id ascendente. " +
+          `\`vendidosRecien\`: hasta ${CANTIDAD_MAXIMA_VENDIDOS_RECIEN} productos más, del vendido más recientemente al más antiguo, sin límite de antigüedad; desempate por id ascendente. ` +
+          "Solo se sugieren productos ACTIVO con stock mayor que 0, filtrados antes de cortar cada lista. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
+        responses: {
+          "200": {
+            description: "Sugerencias; cualquiera de las dos listas puede venir vacía",
+            content: { "application/json": { schema: sugerenciasConsultadas } },
           },
           ...respuestasProteccion,
         },

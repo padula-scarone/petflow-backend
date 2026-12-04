@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { consultarProductosSchema } from "./inventario.schemas.js";
-import { buscarProductos } from "./inventario.service.js";
+import { buscarProductos, consultarSugerencias } from "./inventario.service.js";
 
 // --- FUNCIONES AUXILIARES ---
 
@@ -44,5 +44,17 @@ export async function getBuscarProductos(req: Request, res: Response): Promise<v
   }
 
   const resultado = await buscarProductos(parseo.data);
+  res.status(200).json(resultado);
+}
+
+// --- SUGERENCIAS ---
+
+/**
+ * Handler de `GET /api/productos/sugerencias`: ids de productos para ofrecer en Registrar Venta.
+ * No tiene entrada que validar (una query o un body se ignoran), no contiene reglas de negocio ni exige caja abierta.
+ * La sesión la exige `requerirRol` en la ruta; un error inesperado sube al manejador general (500).
+ */
+export async function getSugerenciasProductos(_req: Request, res: Response): Promise<void> {
+  const resultado = await consultarSugerencias();
   res.status(200).json(resultado);
 }
