@@ -128,7 +128,8 @@ export const horaDelDiaSchema = z
  * Que el deudor exista lo verifica el service (el esquema no conoce la base).
  * `direccionEnvio` es obligatoria con `modalidadEntrega` ENVIO y no se admite con RETIRO (400 en ambos casos). Es un dato
  * personal: ningún mensaje de validación repite el valor recibido (RNF-VENTAS-03).
- * `destinatarioEnvio` (1 a 100, recortado) es opcional con ENVIO y no se admite con RETIRO; tiene el mismo trato de dato personal.
+ * `destinatarioEnvio` (1 a 100, recortado) es obligatorio con ENVIO y no se admite con RETIRO; tiene el mismo trato de dato
+ * personal. Omitido con ENVIO pide el destinatario; `null` no equivale a omitido: se rechaza como tipo incorrecto.
  * `fechaEstimadaPago` (`AAAA-MM-DD`) es opcional y nula equivale a omitida ("sin fecha"); solo se admite en un fiado:
  * una venta de contado con fecha no nula es 400. Que no sea anterior a hoy lo verifica el service (depende del reloj).
  * `fechaEntrega` (`AAAA-MM-DD`) es obligatoria con ENVIO y no se admite con RETIRO. `horaEntregaDesde` y `horaEntregaHasta`
@@ -150,7 +151,8 @@ export const registrarVentaSchema = z
       .min(1, "La dirección de envío no puede estar vacía")
       .max(DIRECCION_ENVIO_LONGITUD_MAXIMA, `La dirección de envío admite hasta ${DIRECCION_ENVIO_LONGITUD_MAXIMA} caracteres`)
       .optional(),
-    // Opcional incluso con ENVIO (no siempre se sabe quién recibe). Mismo tratamiento que la dirección: recortado y con mensajes fijos
+    // `optional` porque con RETIRO se omite; que con ENVIO sea obligatorio lo exige el superRefine. Mismo tratamiento que la
+    // dirección: recortado y con mensajes fijos
     destinatarioEnvio: z
       .string({ error: "El destinatario de envío debe ser texto" })
       .trim()
@@ -199,7 +201,15 @@ export const registrarVentaSchema = z
         message: "Una venta con retiro no admite dirección de envío",
       });
     }
-    // El destinatario solo tiene sentido si hay envío; con retiro es una contradicción (no es obligatorio con ENVIO)
+    // El destinatario sigue el mismo criterio: el envío necesita saber quién recibe y con retiro es una contradicción.
+    // Solo se cubre la ausencia: un texto vacío o largo ya lo rechazó su propio campo y no debe sumar un segundo error
+    if (data.modalidadEntrega === "ENVIO" && data.destinatarioEnvio === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["destinatarioEnvio"],
+        message: "Una venta con envío requiere el destinatario de envío",
+      });
+    }
     if (data.modalidadEntrega === "RETIRO" && data.destinatarioEnvio !== undefined) {
       ctx.addIssue({
         code: "custom",
