@@ -448,6 +448,28 @@ const historialConsultado = {
             example: 1,
             description: "Cambios de mercadería con estado ACTIVO vinculados a la venta; 0 si no hay",
           },
+          productos: {
+            type: "array",
+            maxItems: 2,
+            description:
+              "Hasta 2 renglones de la venta, en orden de carga. Si la consulta trae `idProducto`, los renglones de ese producto van primero. " +
+              "Muestra lo vendido: las devoluciones no lo modifican. En datos antiguos un mismo `idProducto` puede repetirse",
+            items: {
+              type: "object",
+              properties: {
+                idProducto: { type: "integer", example: 38 },
+                nombreProducto: { type: "string", example: "Alimento perro 15 kg", description: "Nombre vigente del producto" },
+                cantidad: { type: "string", example: "1.000", description: "Texto con 3 decimales" },
+                formatoVenta: { type: "string", enum: ["UNIDAD", "GRANEL"] },
+              },
+              required: ["idProducto", "nombreProducto", "cantidad", "formatoVenta"],
+            },
+          },
+          cantidadProductos: {
+            type: "integer",
+            example: 5,
+            description: "Total de renglones de la venta (no suma cantidades). Puede ser mayor que el largo de `productos`",
+          },
         },
         required: [
           "idVenta",
@@ -461,6 +483,8 @@ const historialConsultado = {
           "origen",
           "modalidadEntrega",
           "cantidadCambiosActivos",
+          "productos",
+          "cantidadProductos",
         ],
       },
     },
@@ -1422,7 +1446,7 @@ const descripcionesParametrosHistorial: Record<string, string> = {
     "Día inicial inclusivo (AAAA-MM-DD), interpretado en hora de Argentina (UTC-3): desde las 00:00 de ese día.",
   fechaHasta:
     "Día final inclusivo (AAAA-MM-DD), interpretado en hora de Argentina (UTC-3): hasta las 23:59:59 de ese día. No puede ser anterior a fechaDesde.",
-  idProducto: `Entero positivo (máximo ${ID_PRODUCTO_MAXIMO}). Solo ventas que contienen este producto en sus detalles.`,
+  idProducto: `Entero positivo (máximo ${ID_PRODUCTO_MAXIMO}). Solo ventas que contienen este producto en sus detalles; además, ese producto va primero en \`productos\` de cada venta.`,
   estado: "Solo ventas en este estado. Sin este filtro se devuelven todas, incluidas las anuladas.",
   origen: "Solo ventas con este origen (MOSTRADOR o DIGITAL).",
   modalidadEntrega: "Solo ventas con esta modalidad de entrega (RETIRO o ENVIO), en mayúsculas.",
@@ -2436,7 +2460,9 @@ export const openapiDocument = {
           "Una página fuera de rango devuelve 200 con lista vacía. " +
           "Cada venta trae `fechaHoraLimiteModificacion`, `cantidadCambiosActivos` y `deudor` (id y nombre; nulo si es de contado o anterior al vínculo con deudores), y la raíz `fechaHoraServidor`. " +
           "`clienteReferencia` es obsoleto y solo lectura: las ventas anteriores lo conservan. " +
-          "No incluye detalles ni pagos de cada venta. Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
+          "Cada venta trae además `productos` (hasta 2 renglones) y `cantidadProductos` (total de renglones). " +
+          "El detalle completo y los pagos están en `GET /api/ventas/{idVenta}`. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
         parameters: parametrosHistorial,
         responses: {
           "200": {

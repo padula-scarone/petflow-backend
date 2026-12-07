@@ -198,11 +198,47 @@ export type FilaHistorialVenta = {
 export type PaginaHistorialVentas = {
   filas: FilaHistorialVenta[];
   totalRegistros: number;
+  /** Todos los renglones de las ventas de la pagina, en una sola lista y sin orden garantizado. */
+  renglones: RenglonHistorialVenta[];
+};
+
+// --- PRODUCTOS DE LA VENTA EN EL HISTORIAL ---
+// Nombre, formato y cantidad siguen el mismo criterio que los items de "Consultar Venta", por eso se derivan de sus tipos.
+
+/** Renglon de una venta de la pagina tal como lo entrega el repositorio (sin precios ni costos). */
+export type RenglonHistorialVenta = Pick<
+  ItemVentaDetallado,
+  "idProducto" | "nombreProducto" | "formatoVenta" | "cantidadMilesimas"
+> & {
+  /** Venta a la que pertenece: el service agrupa por este id. */
+  idVenta: number;
+  /** Define el orden de carga dentro de la venta. */
+  idDetalle: number;
+};
+
+/** Producto mostrado en una venta del historial; `cantidad` es texto con 3 decimales. */
+export type ProductoDeVentaHistorial = Pick<
+  ItemVentaConsultado,
+  "idProducto" | "nombreProducto" | "cantidad" | "formatoVenta"
+>;
+
+/** Lo que el historial muestra de los renglones de una venta. */
+export type ResumenProductosVenta = {
+  /**
+   * Hasta 2 renglones: primero los del producto filtrado (si la consulta trae `idProducto`) y despues en orden de carga.
+   * En datos antiguos un mismo producto puede ocupar dos renglones, asi que `idProducto` puede repetirse.
+   */
+  productos: ProductoDeVentaHistorial[];
+  /** Total de renglones de la venta (no suma cantidades). */
+  cantidadProductos: number;
 };
 
 // --- HISTORIAL DE VENTAS: RESPUESTA HTTP ---
 
-/** Fila de la grilla de historial en la respuesta. No incluye detalles ni pagos (eso es "Consultar Venta"). */
+/**
+ * Fila de la grilla de historial en la respuesta. De los renglones trae solo un resumen (`ResumenProductosVenta`);
+ * el detalle completo y los pagos son de "Consultar Venta".
+ */
 export type VentaHistorial = {
   idVenta: number;
   /** Nulo solo en datos anteriores al backfill. */
@@ -228,7 +264,7 @@ export type VentaHistorial = {
   modalidadEntrega: ModalidadEntrega;
   /** Cambios de mercadería ACTIVOS vinculados a esta venta; 0 si no hay. */
   cantidadCambiosActivos: number;
-};
+} & ResumenProductosVenta;
 
 /** Metadatos de paginación de la respuesta. */
 export type PaginacionHistorial = {
