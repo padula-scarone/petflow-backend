@@ -29,6 +29,7 @@ import type {
   PaginaHistorialVentas,
   ProductoVigente,
   RegistrarVentaInput,
+  RenglonHistorialVenta,
   TotalesVentaCalculados,
   VentaAdeudada,
   VentaAnulable,
@@ -559,7 +560,7 @@ export async function anularVentaAtomica(
  * Cliente de consulta que aceptan las lecturas agrupadas: el cliente normal de Prisma o el de una transacción interactiva.
  * Solo se exige lo que usan, para poder reutilizarlas dentro y fuera de una transacción.
  */
-type ClienteConsulta = Pick<typeof prisma, "cambioMercaderia" | "pagoVenta">;
+type ClienteConsulta = Pick<typeof prisma, "cambioMercaderia" | "pagoVenta" | "detalleVenta">;
 
 /**
  * Cuenta los cambios ACTIVOS vinculados a cada venta de un conjunto, en una sola consulta.
@@ -619,6 +620,45 @@ async function buscarIdsVentasConPagoMixto(cliente: ClienteConsulta): Promise<nu
   return grupos.map((grupo) => grupo.idVenta);
 }
 
+// --- PRODUCTOS DE LA VENTA EN EL HISTORIAL ---
+
+/**
+ * Trae los renglones de un conjunto de ventas con una sola llamada (`idVenta in`), sin importar cuantas ventas sean.
+ * No ordena ni recorta: esas reglas son del service. No lleva `take` a proposito: un tope global dejaria ventas
+ * incompletas y falsearia su cantidad de renglones.
+ * El nombre y el formato son los vigentes del producto, igual que en "Consultar Venta".
+ * @param idsVentas Ids de la pagina; vacio no consulta.
+ */
+async function buscarRenglonesDeVentas(
+  cliente: ClienteConsulta,
+  idsVentas: number[],
+): Promise<RenglonHistorialVenta[]> {
+  if (idsVentas.length === 0) {
+    return [];
+  }
+
+  // Solo lo que muestra la tarjeta: precios y costos no salen de la base
+  const detalles = await cliente.detalleVenta.findMany({
+    where: { idVenta: { in: idsVentas } },
+    select: {
+      idDetalle: true,
+      idVenta: true,
+      idProducto: true,
+      cantidad: true,
+      producto: { select: { nombre: true, formatoVenta: true } },
+    },
+  });
+
+  return detalles.map((detalle) => ({
+    idDetalle: detalle.idDetalle,
+    idVenta: detalle.idVenta,
+    idProducto: detalle.idProducto,
+    nombreProducto: detalle.producto.nombre,
+    formatoVenta: detalle.producto.formatoVenta,
+    cantidadMilesimas: aMilesimas(detalle.cantidad),
+  }));
+}
+
 // --- CONSULTA DE HISTORIAL ---
 
 /**
@@ -670,8 +710,8 @@ function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMix
  * Busca una página del historial de ventas y el total de registros que cumplen el filtro.
  * Orden fijo: fecha descendente con desempate por id descendente; sin desempate la paginación
  * podría repetir o saltarse filas que comparten la misma fecha.
- * Todo corre en una transacción `RepeatableRead` (ids de ventas mixtas si hace falta, lista, total y cambios activos),
- * así que la página, el total y los conteos salen de la misma foto de la base.
+ * Todo corre en una transacción `RepeatableRead` (ids de ventas mixtas si hace falta, lista, total, cambios activos
+ * y renglones), así que la página, el total, los conteos y los productos salen de la misma foto de la base.
  * @param filtro Filtros ya traducidos (fechas como instantes).
  * @param desplazamiento Cantidad de filas a saltar.
  * @param cantidadPorPagina Cantidad máxima de filas a devolver.
@@ -717,10 +757,11 @@ export async function buscarHistorialVentas(
       const totalRegistros = await transaccion.venta.count({ where: condicion });
 
       // Una sola consulta agrupada para toda la página (no una por venta)
-      const cambiosActivosPorVenta = await contarCambiosActivosPorVenta(
-        transaccion,
-        filas.map((fila) => fila.idVenta),
-      );
+      const idsVentas = filas.map((fila) => fila.idVenta);
+      const cambiosActivosPorVenta = await contarCambiosActivosPorVenta(transaccion, idsVentas);
+
+      // Los renglones de toda la pagina tambien van juntos (sin N+1) y dentro de la misma foto que la lista
+      const renglones = await buscarRenglonesDeVentas(transaccion, idsVentas);
 
       return {
         filas: filas.map((fila) => ({
@@ -738,6 +779,7 @@ export async function buscarHistorialVentas(
           cantidadCambiosActivos: cambiosActivosPorVenta.get(fila.idVenta) ?? 0,
         })),
         totalRegistros,
+        renglones,
       };
     },
     { isolationLevel: "RepeatableRead" },

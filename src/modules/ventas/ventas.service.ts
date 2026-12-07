@@ -49,6 +49,8 @@ import type {
   ProductoVigente,
   RegistrarVentaInput,
   RegistrarVentaResponse,
+  RenglonHistorialVenta,
+  ResumenProductosVenta,
   TipoMedioPago,
   TotalesVentaCalculados,
   VentaAdeudada,
@@ -67,6 +69,9 @@ export const LIMITE_MINUTOS_ANULACION = 15;
 
 /** Milisegundos que dura un minuto, para convertir la ventana a un instante. */
 const MILISEGUNDOS_POR_MINUTO = 60_000;
+
+/** Renglones de cada venta que muestra la tarjeta del historial. */
+const CANTIDAD_PRODUCTOS_EN_HISTORIAL = 2;
 
 // --- ORQUESTACIÓN ---
 
@@ -356,12 +361,16 @@ export async function consultarHistorial(consulta: ConsultarHistorialInput): Pro
   const desplazamiento = calcularDesplazamiento(consulta.pagina, consulta.cantidadPorPagina);
 
   const paginaEncontrada = await buscarHistorialVentas(filtro, desplazamiento, consulta.cantidadPorPagina);
+  const resumenesPorVenta = resumirProductosPorVenta(paginaEncontrada.renglones, filtro.idProducto);
 
   return {
     exito: true,
     // El reloj se toma una sola vez y recién después de leer: es lo más cercano al momento en que el front recibe la respuesta
     fechaHoraServidor: new Date().toISOString(),
-    ventas: paginaEncontrada.filas.map(convertirFilaHistorial),
+    ventas: paginaEncontrada.filas.map((fila) =>
+      // El alta exige al menos un renglon; una venta sin ninguno solo podria venir de datos cargados por fuera
+      convertirFilaHistorial(fila, resumenesPorVenta.get(fila.idVenta) ?? { productos: [], cantidadProductos: 0 }),
+    ),
     paginacion: {
       pagina: consulta.pagina,
       cantidadPorPagina: consulta.cantidadPorPagina,
@@ -454,8 +463,11 @@ export function calcularTotalPaginas(totalRegistros: number, cantidadPorPagina: 
   return Math.ceil(totalRegistros / cantidadPorPagina);
 }
 
-/** Convierte una fila del repositorio al formato de la respuesta (fechas ISO y monto con 2 decimales). */
-function convertirFilaHistorial(fila: FilaHistorialVenta): VentaHistorial {
+/**
+ * Convierte una fila del repositorio al formato de la respuesta (fechas ISO y monto con 2 decimales)
+ * y le suma el resumen de sus productos.
+ */
+function convertirFilaHistorial(fila: FilaHistorialVenta, resumen: ResumenProductosVenta): VentaHistorial {
   const limiteModificacion = calcularLimiteModificacionVenta(fila);
 
   return {
@@ -471,7 +483,53 @@ function convertirFilaHistorial(fila: FilaHistorialVenta): VentaHistorial {
     origen: fila.origen,
     modalidadEntrega: fila.modalidadEntrega,
     cantidadCambiosActivos: fila.cantidadCambiosActivos,
+    ...resumen,
   };
+}
+
+// --- PRODUCTOS DE LA VENTA EN EL HISTORIAL ---
+
+/**
+ * Agrupa por venta los renglones de una pagina y arma lo que muestra cada tarjeta: los primeros
+ * `CANTIDAD_PRODUCTOS_EN_HISTORIAL` renglones y cuantos tiene en total. Es pura y no modifica la entrada.
+ * @param renglones Renglones de todas las ventas de la pagina, en cualquier orden.
+ * @param idProductoFiltrado Producto del filtro `idProducto` de la consulta, si vino.
+ * @returns Un resumen por venta con renglones; una venta sin renglones no aparece.
+ */
+export function resumirProductosPorVenta(
+  renglones: ReadonlyArray<RenglonHistorialVenta>,
+  idProductoFiltrado: number | undefined,
+): Map<number, ResumenProductosVenta> {
+  const renglonesPorVenta = new Map<number, RenglonHistorialVenta[]>();
+  for (const renglon of renglones) {
+    const renglonesDeLaVenta = renglonesPorVenta.get(renglon.idVenta);
+    if (renglonesDeLaVenta === undefined) {
+      renglonesPorVenta.set(renglon.idVenta, [renglon]);
+    } else {
+      renglonesDeLaVenta.push(renglon);
+    }
+  }
+
+  // El producto filtrado va primero para que la tarjeta muestre por que la venta aparecio en la busqueda,
+  // aunque se haya cargado despues del recorte; el resto queda en orden de carga (idDetalle)
+  const prioridad = (renglon: RenglonHistorialVenta) => (renglon.idProducto === idProductoFiltrado ? 0 : 1);
+
+  const resumenesPorVenta = new Map<number, ResumenProductosVenta>();
+  for (const [idVenta, renglonesDeLaVenta] of renglonesPorVenta) {
+    // La cantidad se toma antes de recortar: cuenta renglones, no suma cantidades
+    const cantidadProductos = renglonesDeLaVenta.length;
+    const productos = renglonesDeLaVenta
+      .sort((uno, otro) => prioridad(uno) - prioridad(otro) || uno.idDetalle - otro.idDetalle)
+      .slice(0, CANTIDAD_PRODUCTOS_EN_HISTORIAL)
+      .map((renglon) => ({
+        idProducto: renglon.idProducto,
+        nombreProducto: renglon.nombreProducto,
+        cantidad: formatearMilesimas(renglon.cantidadMilesimas),
+        formatoVenta: renglon.formatoVenta,
+      }));
+    resumenesPorVenta.set(idVenta, { productos, cantidadProductos });
+  }
+  return resumenesPorVenta;
 }
 
 // --- CONSULTA DE UNA VENTA ---
