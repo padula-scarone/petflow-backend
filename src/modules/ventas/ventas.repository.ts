@@ -50,6 +50,13 @@ const SELECCION_DEUDOR_COMPLETO = {
   dni: true,
 } satisfies Prisma.DeudorSelect;
 
+/**
+ * Tiempo maximo de la transaccion del historial. Hace varios viajes a la base y, desde un entorno lejano a Supabase,
+ * supera los 5 s predeterminados de Prisma (respondia 500). Es de solo lectura y no bloquea filas: lo unico que cuesta
+ * es retener la conexion mas tiempo.
+ */
+const TIEMPO_MAXIMO_TRANSACCION_HISTORIAL_MS = 15_000;
+
 /** Columnas del deudor en la grilla del historial: sin DNI ni teléfono (RNF-VENTAS-03). */
 const SELECCION_DEUDOR_RESUMIDO = {
   idDeudor: true,
@@ -782,7 +789,7 @@ export async function buscarHistorialVentas(
         renglones,
       };
     },
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", timeout: TIEMPO_MAXIMO_TRANSACCION_HISTORIAL_MS },
   );
 }
 
