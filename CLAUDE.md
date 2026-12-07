@@ -306,6 +306,28 @@ Para consultar el modelo de datos relacional, los Casos de Uso Base (CUB) y las 
     - No hay tests automáticos.
   - **SSOT adeudado** (CUB 1.2, paso 1 "Visualización"; texto a pasar al registro de cambios pendientes): "Cada venta de la grilla muestra hasta 2 de sus productos (nombre vigente, cantidad y formato de venta) y la cantidad total de renglones de la venta, en cualquier estado. Los renglones se muestran en orden de carga; si se filtra por producto, el producto buscado va primero. La grilla muestra lo vendido originalmente: los cambios de mercadería no la modifican. El detalle completo y los pagos siguen en la consulta de la venta."
 
+# Inventario: tablas (#63)
+Base del módulo Inventario (RF-INVENTARIO-01 a 06). Las tablas, columnas y enums se aplican a mano en Supabase y Prisma solo los mapea (nunca `db pull`, `db push` ni `migrate`). Por ahora no hay endpoints ni lógica que use lo nuevo.
+
+| Tabla (modelo) | Qué guarda |
+|---|---|
+| `marcas` (`Marca`) | Marcas, con baja lógica por `estado`. |
+| `proveedores` (`Proveedor`) | Directorio de proveedores: razón social, teléfono, contacto, email y `estado`. |
+| `proveedor_categorias` (`ProveedorCategoria`) | Qué categorías abastece cada proveedor. |
+| `proveedor_marcas` (`ProveedorMarca`) | Qué marcas comercializa cada proveedor. |
+| `producto_proveedor` (`ProductoProveedor`) | Qué proveedores venden cada producto. |
+| `ingresos_mercaderia` (`IngresoMercaderia`) | Cada recepción de mercadería: proveedor, usuario, fecha y hora, remito y total. |
+| `detalles_ingreso` (`DetalleIngreso`) | Productos de un ingreso con cantidad, costo unitario y subtotal; un producto una sola vez por ingreso. |
+| `movimientos_stock` (`MovimientoStock`) | Un registro por cambio de stock: tipo, cantidad con signo, stock resultante, usuario, motivo del ajuste y origen (detalle de ingreso, venta o cambio). |
+| `imagenes_producto` (`ImagenProducto`) | Fotos de un producto (url y ruta de almacenamiento); como mucho una principal. |
+
+- **Regla (decisión 36):** todo cambio de stock y su movimiento van en la misma transacción.
+- **Pendiente (issue 10):** los flujos de Ventas que ya mueven stock (venta, fiado, anulaciones, cambio y reembolso) todavía **no** registran movimientos, así que el historial de `movimientos_stock` no refleja lo que hacen.
+- **Columnas nuevas de `productos`:** `unidad_medida` (cómo se cuenta el stock; distinto de `formato_venta`, que usa Ventas y no cambió), `stock_minimo` y los datos de la baja (`motivo_baja`, `detalle_baja`, `fecha_hora_baja`, `id_usuario_baja`). El alta y la anulación de ventas leen o devuelven productos sin `select`, así que fallarían en una base sin estas columnas.
+- **Las marcas no se vinculan con productos** (`productos` no tiene `id_marca`, por decisión de modelado): solo con proveedores.
+- **Claves foráneas nuevas:** `ON UPDATE CASCADE ON DELETE RESTRICT`.
+- **Prisma no modela** (existen en la base): los únicos sobre `lower(...)` `productos_nombre_lower_key`, `marcas_nombre_lower_key` y `proveedores_razon_social_lower_key`, el único parcial `imagenes_producto_principal_key` (`WHERE es_principal`) ni los `CHECK` (por ejemplo `stock_fisico >= 0` y el origen según el tipo de movimiento).
+
 # Criterio sobre el SSOT
 - La fuente de verdad es `../petflow-workspace/SSOT.md`, pero no es una biblia: puede faltar algo o estar desactualizado. Se respeta salvo que Nahuel indique lo contrario.
 - Ante un hueco o una contradicción, no lo resuelvas en silencio: avisalo. Si es imprescindible para el front o el back y Nahuel lo autoriza, se actualiza primero el SSOT y después se desarrolla. Lo que no sea imprescindible no se desarrolla.
