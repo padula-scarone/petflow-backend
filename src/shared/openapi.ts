@@ -40,6 +40,20 @@ import {
   CANTIDAD_MAXIMA_VENDIDOS_RECIEN,
   DIAS_VENTANA_MAS_VENDIDOS,
 } from "../modules/inventario/inventario.schemas.js";
+import { CODIGOS_ERROR_MARCA } from "../modules/inventario/marcas/marcas.errors.js";
+import { datosMarcaSchema, NOMBRE_MARCA_LONGITUD_MAXIMA } from "../modules/inventario/marcas/marcas.schemas.js";
+import { CODIGOS_ERROR_PROVEEDOR } from "../modules/inventario/proveedores/proveedores.errors.js";
+import {
+  BUSQUEDA_LONGITUD_MAXIMA as BUSQUEDA_PROVEEDORES_LONGITUD_MAXIMA,
+  CANTIDAD_MAXIMA_IDS_POR_LISTA,
+  consultarProveedoresSchema,
+  datosProveedorSchema,
+  EMAIL_LONGITUD_MAXIMA,
+  ID_MAXIMO as ID_PROVEEDOR_MAXIMO,
+  PERSONA_CONTACTO_LONGITUD_MAXIMA,
+  proveedorParametrosSchema,
+  RAZON_SOCIAL_LONGITUD_MAXIMA,
+} from "../modules/inventario/proveedores/proveedores.schemas.js";
 import {
   CANTIDAD_POR_PAGINA_MAXIMA,
   anularVentaCuerpoSchema,
@@ -2303,6 +2317,197 @@ const cuerpoAltaVenta = {
   },
 };
 
+// --- INVENTARIO: CATEGORÍAS, MARCAS Y PROVEEDORES ---
+
+const categoriaInventario = {
+  type: "object",
+  properties: {
+    idCategoria: { type: "integer", example: 1 },
+    nombre: { type: "string", example: "Alimentos" },
+  },
+  required: ["idCategoria", "nombre"],
+};
+
+const marcaDeProveedor = {
+  type: "object",
+  properties: {
+    idMarca: { type: "integer", example: 1 },
+    nombre: { type: "string", example: "Marca Ejemplo" },
+  },
+  required: ["idMarca", "nombre"],
+};
+
+const marcaInventario = {
+  type: "object",
+  properties: { ...marcaDeProveedor.properties, estado: { type: "string", enum: ["ACTIVO", "INACTIVO"] } },
+  required: ["idMarca", "nombre", "estado"],
+};
+
+const proveedorResumido = {
+  type: "object",
+  properties: {
+    idProveedor: { type: "integer", example: 1 },
+    razonSocial: { type: "string", example: "Distribuidora Ejemplo" },
+    telefono: { type: "string", example: "5491100000001", description: "Solo dígitos (de 11 a 15), con código de país" },
+    estado: { type: "string", enum: ["ACTIVO", "INACTIVO"] },
+    categorias: { type: "array", items: categoriaInventario, description: "Rubros, ordenados por nombre" },
+    marcas: { type: "array", items: marcaDeProveedor, description: "Marcas, ordenadas por nombre" },
+  },
+  required: ["idProveedor", "razonSocial", "telefono", "estado", "categorias", "marcas"],
+};
+
+const proveedorDetalle = {
+  type: "object",
+  properties: {
+    ...proveedorResumido.properties,
+    personaContacto: { type: "string", nullable: true, example: "Contacto Ejemplo" },
+    email: { type: "string", nullable: true, example: "contacto@example.com" },
+  },
+  required: [...proveedorResumido.required, "personaContacto", "email"],
+};
+
+/** Arma el esquema de una respuesta exitosa `{ exito, ...propiedades }`. */
+function respuestaInventario(propiedades: Record<string, object>) {
+  return {
+    type: "object",
+    properties: { exito: { type: "boolean", example: true }, ...propiedades },
+    required: ["exito", ...Object.keys(propiedades)],
+  };
+}
+
+const proveedorGuardado = respuestaInventario({
+  mensaje: { type: "string", example: "Proveedor registrado" },
+  proveedor: proveedorDetalle,
+});
+
+/** Error de marcas y proveedores. `errores` solo viene en el 400 de validación y `codigo` solo en los de negocio. */
+const errorInventario = {
+  type: "object",
+  properties: {
+    ...errorValidacion.properties,
+    mensaje: { type: "string", example: "La marca 99 no existe" },
+    codigo: { type: "string", enum: [...CODIGOS_ERROR_MARCA, ...CODIGOS_ERROR_PROVEEDOR] },
+  },
+  required: ["exito", "mensaje"],
+};
+
+/** Respuesta de error de marcas y proveedores con su descripción. */
+function falloInventario(descripcion: string) {
+  return { description: descripcion, content: { "application/json": { schema: errorInventario } } };
+}
+
+/** Respuesta exitosa en JSON con su descripción. */
+function exitoInventario(descripcion: string, esquema: object) {
+  return { description: descripcion, content: { "application/json": { schema: esquema } } };
+}
+
+// El body de marcas y los parámetros se derivan de los esquemas Zod reales. El body del proveedor se escribe a mano con
+// las constantes del esquema: sus opcionales admiten `null`, que OpenAPI 3.0 expresa con `nullable` y no como Zod
+const cuerpoDatosMarca = {
+  ...z.toJSONSchema(datosMarcaSchema, { io: "input", target: "draft-7" }),
+  example: { nombre: "Marca Ejemplo" },
+};
+
+/** Lista de ids del body del proveedor, con la regla de la edición en la descripción. */
+function listaDeIdsProveedor(detalle: string) {
+  return {
+    type: "array",
+    items: { type: "integer", minimum: 1, maximum: ID_PROVEEDOR_MAXIMO },
+    maxItems: CANTIDAD_MAXIMA_IDS_POR_LISTA,
+    uniqueItems: true,
+    description: `${detalle} En la edición, omitida no se toca, \`[]\` quita todos y una lista reemplaza el conjunto. \`null\` es 400`,
+  };
+}
+
+const cuerpoDatosProveedor = {
+  type: "object",
+  // Los obligatorios salen del esquema Zod real
+  required: z.toJSONSchema(datosProveedorSchema, { io: "input", target: "draft-7" }).required ?? [],
+  properties: {
+    razonSocial: {
+      type: "string",
+      minLength: 1,
+      maxLength: RAZON_SOCIAL_LONGITUD_MAXIMA,
+      description: "Se recortan los extremos. Única sin distinguir mayúsculas",
+    },
+    telefono: {
+      type: "string",
+      description: "De 11 a 15 dígitos con código de país; admite espacios, guiones y un `+` al inicio",
+    },
+    personaContacto: {
+      type: "string",
+      nullable: true,
+      maxLength: PERSONA_CONTACTO_LONGITUD_MAXIMA,
+      description: "Omitida, nula, vacía o solo con espacios se guarda como nula",
+    },
+    email: {
+      type: "string",
+      format: "email",
+      nullable: true,
+      maxLength: EMAIL_LONGITUD_MAXIMA,
+      description: "Omitido, nulo, vacío o solo con espacios se guarda como nulo",
+    },
+    categorias: listaDeIdsProveedor("Ids de categorías existentes."),
+    marcas: listaDeIdsProveedor("Ids de marcas existentes y ACTIVO."),
+  },
+  example: {
+    razonSocial: "Distribuidora Ejemplo",
+    telefono: "+54 9 11 0000-0001",
+    personaContacto: "Contacto Ejemplo",
+    email: "contacto@example.com",
+    categorias: [1],
+    marcas: [1],
+  },
+};
+
+const descripcionesParametrosProveedores: Record<string, string> = {
+  pagina: `Número de página, entero entre 1 y ${PAGINA_MAXIMA}. Por defecto 1.`,
+  cantidadPorPagina: `Filas por página, entero entre 1 y ${CANTIDAD_POR_PAGINA_MAXIMA}. Por defecto ${CANTIDAD_POR_PAGINA_PREDETERMINADA}.`,
+  busqueda:
+    `Texto contenido en la razón social (máximo ${BUSQUEDA_PROVEEDORES_LONGITUD_MAXIMA}), sin distinguir mayúsculas. ` +
+    "Vacío equivale a no buscar. `%` y `_` actúan como comodines.",
+  estado: "`ACTIVO` (por defecto), `INACTIVO` o `TODOS`.",
+};
+const esquemaConsultaProveedores = z.toJSONSchema(consultarProveedoresSchema, { io: "input", target: "draft-7" });
+const parametrosProveedores = Object.entries(esquemaConsultaProveedores.properties ?? {}).map(([nombre, esquema]) => ({
+  name: nombre,
+  in: "query",
+  required: false,
+  description: descripcionesParametrosProveedores[nombre],
+  schema: esquema,
+}));
+
+const esquemaParametrosProveedor = z.toJSONSchema(proveedorParametrosSchema, { io: "input", target: "draft-7" });
+const parametroIdProveedor = {
+  name: "idProveedor",
+  in: "path",
+  required: true,
+  description: `Id del proveedor: entero positivo (máximo ${ID_PROVEEDOR_MAXIMO}).`,
+  schema: (esquemaParametrosProveedor.properties ?? {}).idProveedor,
+};
+
+const rolesGestionInventario = "Requiere sesión (roles GESTOR_COMERCIAL o GERENTE; el Vendedor recibe 403).";
+
+/** Desactivar y reactivar: solo cambian el resumen y el código del 409. */
+function operacionEstadoProveedor(resumen: string, codigoConflicto: string) {
+  return {
+    post: {
+      tags: ["Inventario"],
+      security: [{ bearerAuth: [] }],
+      summary: resumen,
+      description: `Sin body. Cambia solo el estado; no existe el borrado de proveedores. ${rolesGestionInventario}`,
+      parameters: [parametroIdProveedor],
+      responses: {
+        "200": exitoInventario("Proveedor con su estado nuevo", proveedorGuardado),
+        "400": falloInventario("`idProveedor` inválido"),
+        "404": falloInventario("`PROVEEDOR_NO_ENCONTRADO`"),
+        "409": falloInventario(`\`${codigoConflicto}\``),
+        ...respuestasProteccion,
+      },
+    },
+  };
+}
+
 // --- DOCUMENTO OPENAPI ---
 
 /**
@@ -2321,7 +2526,7 @@ export const openapiDocument = {
   tags: [
     { name: "Seguridad", description: "Inicio de sesión y control de acceso" },
     { name: "Ventas", description: "Alta y gestión de ventas" },
-    { name: "Inventario", description: "Catálogo de productos" },
+    { name: "Inventario", description: "Catálogo de productos, categorías, marcas y proveedores" },
     { name: "Caja", description: "Medios de pago" },
     { name: "Sistema", description: "Estado del servicio" },
   ],
@@ -2431,6 +2636,142 @@ export const openapiDocument = {
         },
       },
     },
+    "/api/categorias": {
+      get: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Listar las categorías de productos",
+        description:
+          "Dato de referencia, solo lectura. Todas las categorías (no tienen estado), por nombre. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE).",
+        responses: {
+          "200": exitoInventario(
+            "Categorías",
+            respuestaInventario({ categorias: { type: "array", items: categoriaInventario } }),
+          ),
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/marcas": {
+      get: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Listar las marcas activas",
+        description: `Solo las ACTIVO, por nombre y sin paginar. ${rolesGestionInventario}`,
+        responses: {
+          "200": exitoInventario(
+            "Marcas activas",
+            respuestaInventario({ marcas: { type: "array", items: marcaInventario } }),
+          ),
+          ...respuestasProteccion,
+        },
+      },
+      post: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Registrar una marca",
+        description:
+          `Nombre de 1 a ${NOMBRE_MARCA_LONGITUD_MAXIMA} caracteres, único sin distinguir mayúsculas. Nace ACTIVO. ` +
+          `No hay edición ni baja. ${rolesGestionInventario}`,
+        requestBody: { required: true, content: { "application/json": { schema: cuerpoDatosMarca } } },
+        responses: {
+          "201": exitoInventario(
+            "Marca registrada",
+            respuestaInventario({ mensaje: { type: "string", example: "Marca registrada" }, marca: marcaInventario }),
+          ),
+          "400": falloInventario("Body inválido"),
+          "409": falloInventario("`MARCA_DUPLICADA`"),
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/proveedores": {
+      get: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Listar proveedores (paginado)",
+        description:
+          "Por razón social ascendente, con sus rubros y marcas. Una página fuera de rango devuelve lista vacía. " +
+          rolesGestionInventario,
+        parameters: parametrosProveedores,
+        responses: {
+          "200": exitoInventario(
+            "Página de proveedores",
+            respuestaInventario({
+              proveedores: { type: "array", items: proveedorResumido },
+              paginacion: {
+                type: "object",
+                properties: {
+                  pagina: { type: "integer", example: 1 },
+                  cantidadPorPagina: { type: "integer", example: 20 },
+                  totalRegistros: { type: "integer", example: 1 },
+                  totalPaginas: { type: "integer", example: 1 },
+                },
+              },
+            }),
+          ),
+          "400": falloInventario("Parámetros de consulta inválidos"),
+          ...respuestasProteccion,
+        },
+      },
+      post: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Registrar un proveedor",
+        description:
+          "Nace ACTIVO. El proveedor y sus vínculos se guardan juntos o no se guarda nada. " +
+          `Orden de evaluación: 400, razón social (409), categorías y marcas. ${rolesGestionInventario}`,
+        requestBody: { required: true, content: { "application/json": { schema: cuerpoDatosProveedor } } },
+        responses: {
+          "201": exitoInventario("Proveedor registrado", proveedorGuardado),
+          "400": falloInventario("Body inválido o `MARCA_INACTIVA`"),
+          "404": falloInventario("`CATEGORIA_NO_ENCONTRADA` o `MARCA_NO_ENCONTRADA`; el mensaje dice cuál id falló"),
+          "409": falloInventario("`RAZON_SOCIAL_DUPLICADA`"),
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/proveedores/{idProveedor}": {
+      get: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Consultar un proveedor",
+        description: `Todos sus datos, en cualquier estado. ${rolesGestionInventario}`,
+        parameters: [parametroIdProveedor],
+        responses: {
+          "200": exitoInventario("Proveedor", respuestaInventario({ proveedor: proveedorDetalle })),
+          "400": falloInventario("`idProveedor` inválido"),
+          "404": falloInventario("`PROVEEDOR_NO_ENCONTRADO`"),
+          ...respuestasProteccion,
+        },
+      },
+      put: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Editar un proveedor",
+        description:
+          "Reemplaza los datos (`personaContacto` y `email` omitidos quedan nulos). Las listas omitidas no se tocan. " +
+          `No cambia el estado y se puede editar un INACTIVO. Todo o nada. ${rolesGestionInventario}`,
+        parameters: [parametroIdProveedor],
+        requestBody: { required: true, content: { "application/json": { schema: cuerpoDatosProveedor } } },
+        responses: {
+          "200": exitoInventario("Proveedor actualizado", proveedorGuardado),
+          "400": falloInventario("`idProveedor` o body inválidos, o `MARCA_INACTIVA`"),
+          "404": falloInventario("`PROVEEDOR_NO_ENCONTRADO`, `CATEGORIA_NO_ENCONTRADA` o `MARCA_NO_ENCONTRADA`"),
+          "409": falloInventario("`RAZON_SOCIAL_DUPLICADA`"),
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/proveedores/{idProveedor}/desactivacion": operacionEstadoProveedor(
+      "Desactivar un proveedor",
+      "PROVEEDOR_YA_INACTIVO",
+    ),
+    "/api/proveedores/{idProveedor}/reactivacion": operacionEstadoProveedor(
+      "Reactivar un proveedor",
+      "PROVEEDOR_YA_ACTIVO",
+    ),
     "/api/medios-pago": {
       get: {
         tags: ["Caja"],

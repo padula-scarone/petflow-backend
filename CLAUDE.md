@@ -17,7 +17,7 @@ Para consultar el modelo de datos relacional, los Casos de Uso Base (CUB) y las 
 
 # Reglas de Base de Datos y Transaccionalidad
 - **Transacciones Atómicas:** Toda operación cruzada (ej. descontar stock + registrar venta + afectar caja) debe ejecutarse dentro de un `prisma.$transaction()`. Ante fallo parcial, rollback automático.
-- **Inmutabilidad de Registros:** Prohibido el `DELETE` físico. Toda eliminación es un `UPDATE` de estado (baja lógica).
+- **Inmutabilidad de Registros:** Prohibido el `DELETE` físico. Toda eliminación es un `UPDATE` de estado (baja lógica). **Única excepción:** las filas de `proveedor_categorias` y `proveedor_marcas` (ver "Inventario: marcas, proveedores y categorías (#67)").
 - **Mapeo de Nombres (PostgreSQL):** La base de datos física usa `snake_case`. En Prisma, el modelo es `PascalCase` y las propiedades `camelCase`, utilizando `@map("nombre_real")` y `@@map("tabla_real")` para conectar ambos mundos.
 
 # Estándares y Convenciones
@@ -307,7 +307,7 @@ Para consultar el modelo de datos relacional, los Casos de Uso Base (CUB) y las 
   - **SSOT adeudado** (CUB 1.2, paso 1 "Visualización"; texto a pasar al registro de cambios pendientes): "Cada venta de la grilla muestra hasta 2 de sus productos (nombre vigente, cantidad y formato de venta) y la cantidad total de renglones de la venta, en cualquier estado. Los renglones se muestran en orden de carga; si se filtra por producto, el producto buscado va primero. La grilla muestra lo vendido originalmente: los cambios de mercadería no la modifican. El detalle completo y los pagos siguen en la consulta de la venta."
 
 # Inventario: tablas (#63)
-Base del módulo Inventario (RF-INVENTARIO-01 a 06). Las tablas, columnas y enums se aplican a mano en Supabase y Prisma solo los mapea (nunca `db pull`, `db push` ni `migrate`). Por ahora no hay endpoints ni lógica que use lo nuevo.
+Base del módulo Inventario (RF-INVENTARIO-01 a 06). Las tablas, columnas y enums se aplican a mano en Supabase y Prisma solo los mapea (nunca `db pull`, `db push` ni `migrate`). Marcas y proveedores (con sus vínculos) ya tienen endpoints (ver la sección siguiente); el resto de lo nuevo todavía no tiene endpoints ni lógica que lo use.
 
 | Tabla (modelo) | Qué guarda |
 |---|---|
@@ -327,6 +327,47 @@ Base del módulo Inventario (RF-INVENTARIO-01 a 06). Las tablas, columnas y enum
 - **Las marcas no se vinculan con productos** (`productos` no tiene `id_marca`, por decisión de modelado): solo con proveedores.
 - **Claves foráneas nuevas:** `ON UPDATE CASCADE ON DELETE RESTRICT`.
 - **Prisma no modela** (existen en la base): los únicos sobre `lower(...)` `productos_nombre_lower_key`, `marcas_nombre_lower_key` y `proveedores_razon_social_lower_key`, el único parcial `imagenes_producto_principal_key` (`WHERE es_principal`) ni los `CHECK` (por ejemplo `stock_fisico >= 0` y el origen según el tipo de movimiento).
+
+# Inventario: marcas, proveedores y categorías (#67)
+Primeros endpoints del dominio Inventario sobre las tablas de #63. Sin cambios de base de datos ni de `schema.prisma`; Ventas, Deudores y Seguridad no cambiaron.
+
+- **Ubicación:** `src/modules/inventario/` agrupa el dominio. Cada recurso nuevo tiene su subcarpeta (`categorias/`, `marcas/`, `proveedores/`) con sus capas CSD; los `inventario.*.ts` de la raíz siguen siendo los de productos. `inventario.respuestas.ts` arma las respuestas de error de marcas y proveedores. Los próximos recursos de Inventario van en su propia subcarpeta.
+
+| Método y ruta | Roles | Éxito |
+|---|---|---|
+| `GET /api/categorias` | VENDEDOR, GESTOR_COMERCIAL, GERENTE | 200 `{ exito, categorias: [{ idCategoria, nombre }] }` |
+| `POST /api/marcas` | GESTOR_COMERCIAL, GERENTE | 201 `{ exito, mensaje, marca: { idMarca, nombre, estado } }` |
+| `GET /api/marcas` | GESTOR_COMERCIAL, GERENTE | 200 `{ exito, marcas }` |
+| `POST /api/proveedores` | GESTOR_COMERCIAL, GERENTE | 201 `{ exito, mensaje, proveedor }` |
+| `GET /api/proveedores` | GESTOR_COMERCIAL, GERENTE | 200 `{ exito, proveedores, paginacion }` |
+| `GET /api/proveedores/:idProveedor` | GESTOR_COMERCIAL, GERENTE | 200 `{ exito, proveedor }` |
+| `PUT /api/proveedores/:idProveedor` | GESTOR_COMERCIAL, GERENTE | 200 `{ exito, mensaje, proveedor }` |
+| `POST /api/proveedores/:idProveedor/desactivacion` | GESTOR_COMERCIAL, GERENTE | 200 `{ exito, mensaje, proveedor }` |
+| `POST /api/proveedores/:idProveedor/reactivacion` | GESTOR_COMERCIAL, GERENTE | 200 `{ exito, mensaje, proveedor }` |
+
+- **Categorías:** solo lectura, todas (la tabla no tiene estado), por nombre e id. Es un dato de referencia, también para filtrar el catálogo.
+- **Marcas:** `nombre` recortado, de 1 a 100, único sin distinguir mayúsculas. Nace `ACTIVO`. El listado trae solo las activas, por nombre y sin paginar. No hay edición ni baja (queda para la beta).
+- **Datos del proveedor** (un solo esquema para alta y edición): `razonSocial` (obligatoria, recortada, de 1 a 100, única sin distinguir mayúsculas), `telefono` (obligatorio), `personaContacto` (hasta 100), `email` (hasta 150, con formato) y las listas `categorias` y `marcas` (ids enteros positivos, sin repetidos, hasta 100). Los textos opcionales omitidos, `null`, vacíos o solo con espacios se guardan como `null`.
+- **El teléfono depende de Deudores:** `proveedores.schemas.ts` importa `datosDeudorSchema.shape.telefono` (solo lectura): se guarda con dígitos, de 11 a 15. **Si cambia la regla en Deudores, cambia también en proveedores.** Inventario solo agrega delante el mensaje del campo vacío.
+- **Edición:** reemplaza los datos (`personaContacto` y `email` omitidos quedan en `null`). Las listas son la excepción: **omitida no se toca, `[]` quita todos y una lista deja exactamente ese conjunto** (`null` es 400). Un proveedor `INACTIVO` se puede ver y editar; la edición no cambia el estado.
+- **Listado:** `busqueda` (contiene, sin distinguir mayúsculas, hasta 100; vacía no filtra; `%` y `_` actúan como comodines, como en deudores), `estado` (`ACTIVO` por defecto, `INACTIVO` o `TODOS`), `pagina` y `cantidadPorPagina` (mismas constantes que ventas). Orden por razón social e id. Lista y total en una transacción `RepeatableRead`. Cada elemento trae `idProveedor`, `razonSocial`, `telefono`, `estado`, `categorias` y `marcas`; el detalle suma `personaContacto` y `email`.
+- **Estado:** no hay borrado de proveedores. Desactivar y reactivar son un `updateMany` condicionado al estado anterior; si no cambia nada, 409.
+- **Errores:** 400 de Zod con `errores[{campo, mensaje}]` y sin `codigo`; 401 y 403 de autenticación; el resto `{ exito: false, mensaje, codigo }`: 404 `PROVEEDOR_NO_ENCONTRADO`, `CATEGORIA_NO_ENCONTRADA` y `MARCA_NO_ENCONTRADA`; 400 `MARCA_INACTIVA` (también si el proveedor ya la tenía vinculada); 409 `MARCA_DUPLICADA`, `RAZON_SOCIAL_DUPLICADA`, `PROVEEDOR_YA_INACTIVO` y `PROVEEDOR_YA_ACTIVO`. El mensaje de una referencia inválida nombra el primer id que falla.
+- **Orden de evaluación:** 400, 404 del proveedor (edición), razón social repetida, categorías y marcas.
+- **Duplicados:** el service comprueba antes con **SQL parametrizado** `lower(columna) = lower(valor)`. No usar `equals` con `mode: "insensitive"`: en Prisma 7.10.1 genera `ILIKE` sin escapar y `%` y `_` darían falsos duplicados. Como respaldo de los pedidos simultáneos, ante un `P2002` el repository repite la búsqueda fuera de la transacción: si el valor está, responde el mismo 409; si no, relanza. No depende de `meta` (con el adaptador `pg`, el nombre de un índice que Prisma no modela llega en `meta.driverAdapterError.cause.constraint.index`, no en `meta.target`).
+- **Texto libre:** razón social, nombre de marca, persona de contacto y `busqueda` usan `textoLibre` (`inventario.texto.ts`): rechaza el carácter nulo con 400 (PostgreSQL no lo admite) y normaliza a NFC antes de recortar y de medir el largo; lo normalizado es lo que se compara y se guarda. Una fila cargada a mano en la base no pasa por esa normalización.
+- **Atomicidad:** alta y edición escriben el proveedor y sus vínculos en una sola transacción; el detalle de la respuesta se relee después. En la edición el `UPDATE` del proveedor va primero: bloquea la fila y dos ediciones simultáneas no mezclan sus conjuntos.
+- **Excepción al borrado físico:** al reemplazar las listas se borran filas de `proveedor_categorias` y `proveedor_marcas` (vínculos sin historia propia). No se extiende a ninguna otra tabla.
+- **Deuda técnica:** `inventario` importa de ventas (esquemas, errores, paginación) y de deudores (teléfono); `esErrorUnicidadPrisma` y `construirRespuestaValidacion` quedan copiados; las transacciones de proveedores (listado, alta y edición) usan `timeout` de 15 s (`TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS`) y `maxWait` de 10 s (`ESPERA_MAXIMA_TRANSACCION_PROVEEDORES_MS`) porque con los predeterminados de Prisma (5 s y 2 s) el listado respondió 500 (`P2028`) contra la base; esto no quita la demora (el listado hace 9 viajes a la base aun sin filas); **las transacciones de Ventas y Deudores siguen con `maxWait` de 2 s** (también las de cuentas corrientes y cambios de mercadería) y pueden dar el mismo 500 si la conexión tarda en abrirse; entre la verificación de referencias y la escritura no hay bloqueo (hoy ningún endpoint borra categorías ni desactiva marcas); no hay tests automáticos.
+- **Verificación (sin base):** `npm run build`; casos de los esquemas Zod, y services y repositories reales con el driver `pg` reemplazado (SQL de duplicados, orden de las escrituras, `ROLLBACK`, `P2002`, 409 de estado y, con un driver lento, los límites `timeout` y `maxWait`).
+- **Pruebas manuales por HTTP contra la base** (servidor local, datos `QA-`, casos 1 a 27): **109 de 110 comprobaciones coinciden.**
+  - **La que no:** en la primera tanda, `GET /api/proveedores?estado=INACTIVO` respondió 500 (`P2028`: la transacción venció a los 8,5 s con el límite de 5 s). Se subió a 15 s y la segunda tanda retomó desde ese caso con 200. En esa tanda la latencia fue menor, así que contra la base el límite de 15 s no llegó a ponerse a prueba.
+  - **500 por `maxWait`:** después de los casos, un listado de verificación (fuera de las 110) respondió 500 (`Unable to start a transaction in the given time`) y se subió a 10 s. Con 20 s sin pedidos antes de cada uno (conexión en frío): tres listados con 200 (3597, 3150 y 4119 ms) y el detalle, que no usa transacción, 5341 ms. No muestra que alguno haya necesitado más de 2 s para empezar.
+  - **`P2002` real, marcas:** dos `crearMarca` en paralelo, sin la comprobación previa: una `GUARDADA` y la otra `NOMBRE_DUPLICADO`. El error: `code: "P2002"`, `meta.modelName: "Marca"`, `meta.driverAdapterError.cause` con `originalCode: "23505"`, `kind: "UniqueConstraintViolation"` y `constraint.index: "marcas_nombre_lower_key"`; no hay `meta.target`.
+  - **`P2002` real, proveedores:** validado por HTTP: en tres pares de altas simultáneas hubo un 201 y un 409, y los ids 4, 6 y 8 quedaron sin usar (cada perdedor llegó al índice). La forma del error no se observó: la llamada directa en paralelo falló con `P2028`.
+  - **Tiempos:** medidos **desde una PC contra Supabase**; hay que repetirlos contra el deploy. Consultas simples, unos 250 a 330 ms; listado, 2,2 a 4,7 s (hasta 9,7 s en la primera tanda); alta, 2,3 a 5,2 s; edición, 3,4 a 6,0 s.
+  - **Rol Gerente:** además de categorías, se probaron `GET /api/marcas`, `GET /api/proveedores`, `GET /api/proveedores/:idProveedor` y `POST /api/marcas` (todos coincidieron). El resto de las pruebas se hizo con Gestor Comercial.
+  - **No se probó:** con Gerente, el alta, la edición ni el cambio de estado de proveedores (comparten `requerirRol` con Gestor Comercial); Swagger ni el deploy.
 
 # Criterio sobre el SSOT
 - La fuente de verdad es `../petflow-workspace/SSOT.md`, pero no es una biblia: puede faltar algo o estar desactualizado. Se respeta salvo que Nahuel indique lo contrario.
