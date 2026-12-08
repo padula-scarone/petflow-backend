@@ -12,6 +12,14 @@ import type {
 
 // --- CONSTANTES ---
 
+/**
+ * Tiempo máximo de las transacciones de proveedores (listado, alta y edición). Hacen varios viajes a la base y, con
+ * latencia alta hasta Supabase, el listado superó los 5 s predeterminados de Prisma (respondía 500, `P2028`). Es el
+ * mismo valor que usa el historial de ventas. No quita la demora ni cambia la espera para obtener una conexión
+ * (`maxWait`).
+ */
+const TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS = 15_000;
+
 /** Columnas del listado, con los rubros y las marcas ordenados por nombre. */
 const SELECCION_PROVEEDOR_RESUMIDO = {
   idProveedor: true,
@@ -224,7 +232,7 @@ export async function buscarPaginaProveedores(
       }),
       prisma.proveedor.count({ where: condicion }),
     ],
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", timeout: TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS },
   );
 
   return {
@@ -263,7 +271,7 @@ export async function crearProveedor(datos: DatosProveedor): Promise<ResultadoGu
       await agregarCategorias(transaccion, creado.idProveedor, datos.categorias ?? []);
       await agregarMarcas(transaccion, creado.idProveedor, datos.marcas ?? []);
       return creado.idProveedor;
-    });
+    }, { timeout: TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS });
     return { tipo: "GUARDADO", idProveedor };
   } catch (errorCapturado) {
     return resolverConflictoRazonSocial(errorCapturado, datos.razonSocial);
@@ -302,7 +310,7 @@ export async function actualizarProveedorPorId(
       if (datos.marcas !== undefined) {
         await reemplazarMarcas(transaccion, idProveedor, datos.marcas);
       }
-    });
+    }, { timeout: TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS });
     return { tipo: "GUARDADO", idProveedor };
   } catch (errorCapturado) {
     return resolverConflictoRazonSocial(errorCapturado, datos.razonSocial, idProveedor);
