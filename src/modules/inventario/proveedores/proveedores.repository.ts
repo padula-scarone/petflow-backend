@@ -15,10 +15,21 @@ import type {
 /**
  * Tiempo máximo de las transacciones de proveedores (listado, alta y edición). Hacen varios viajes a la base y, con
  * latencia alta hasta Supabase, el listado superó los 5 s predeterminados de Prisma (respondía 500, `P2028`). Es el
- * mismo valor que usa el historial de ventas. No quita la demora ni cambia la espera para obtener una conexión
- * (`maxWait`).
+ * mismo valor que usa el historial de ventas. No quita la demora.
  */
 const TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS = 15_000;
+
+/**
+ * Espera máxima para iniciar esas transacciones (`maxWait`): cubre tomar una conexión del pool y el `BEGIN`. Con los 2 s
+ * predeterminados de Prisma, el listado respondió 500 (`P2028`) cuando la conexión no llegaba a abrirse a tiempo.
+ */
+const ESPERA_MAXIMA_TRANSACCION_PROVEEDORES_MS = 10_000;
+
+/** Los dos límites juntos, para que las tres transacciones no queden con valores distintos. */
+const LIMITES_TRANSACCION_PROVEEDORES = {
+  maxWait: ESPERA_MAXIMA_TRANSACCION_PROVEEDORES_MS,
+  timeout: TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS,
+};
 
 /** Columnas del listado, con los rubros y las marcas ordenados por nombre. */
 const SELECCION_PROVEEDOR_RESUMIDO = {
@@ -232,7 +243,7 @@ export async function buscarPaginaProveedores(
       }),
       prisma.proveedor.count({ where: condicion }),
     ],
-    { isolationLevel: "RepeatableRead", timeout: TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_PROVEEDORES },
   );
 
   return {
@@ -271,7 +282,7 @@ export async function crearProveedor(datos: DatosProveedor): Promise<ResultadoGu
       await agregarCategorias(transaccion, creado.idProveedor, datos.categorias ?? []);
       await agregarMarcas(transaccion, creado.idProveedor, datos.marcas ?? []);
       return creado.idProveedor;
-    }, { timeout: TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS });
+    }, LIMITES_TRANSACCION_PROVEEDORES);
     return { tipo: "GUARDADO", idProveedor };
   } catch (errorCapturado) {
     return resolverConflictoRazonSocial(errorCapturado, datos.razonSocial);
@@ -310,7 +321,7 @@ export async function actualizarProveedorPorId(
       if (datos.marcas !== undefined) {
         await reemplazarMarcas(transaccion, idProveedor, datos.marcas);
       }
-    }, { timeout: TIEMPO_MAXIMO_TRANSACCION_PROVEEDORES_MS });
+    }, LIMITES_TRANSACCION_PROVEEDORES);
     return { tipo: "GUARDADO", idProveedor };
   } catch (errorCapturado) {
     return resolverConflictoRazonSocial(errorCapturado, datos.razonSocial, idProveedor);
