@@ -403,8 +403,11 @@ Solo lectura (RF-INVENTARIO-01). Sin cambios de base de datos ni de `schema.pris
 ## Verificación y deuda
 
 - **Verificación (sin Supabase):** `npm run build`; casos de los esquemas Zod; controller, service y repository reales contra un Postgres en memoria (PGlite, instalado fuera del repositorio) con tablas armadas desde `schema.prisma`, **sin** los índices sobre `lower(...)`, el índice parcial de imagen principal ni los `CHECK`.
-- **No se probó:** contra Supabase, por HTTP con autenticación real, los tiempos, Swagger ni el deploy.
+- **Probado contra Supabase el 08/12/2026, solo lectura** (por HTTP contra el servidor local): 21 casos, 91 pedidos (88 GET y 3 login), sin ningún 500. El listado y el detalle del catálogo hacen 1 sentencia cada uno. Tipos reales confirmados: ids y paginación numéricos, `imagenes` y `proveedores` como arreglos. 0 de 19 cuerpos del Vendedor contienen `costo` o `desactivacion`.
+- **No se probó:** el desempate por id (el índice `productos_nombre_lower_key` impide nombres repetidos), Swagger ni el deploy.
+- **Pendiente:** repetir los tiempos en Render. Desde una PC, en los pedidos que llegan a la base, en frío fueron de 1,9 a 3,9 s y en tibio rondan 0,3 s, con algunos pedidos tibios de 0,9 a 1,5 s sin investigar.
 - **Deuda técnica:** el módulo importa de ventas (constantes de paginación, `calcularDesplazamiento`, `calcularTotalPaginas`, errores); los productos se leen en dos lugares con formas distintas (carrito en la raíz de `inventario`, catálogo en `productos/`); no hay tests automáticos.
+- **Deuda anterior a #69:** una URL mal codificada (por ejemplo `/api/proveedores/%ZZ` y `/api/productos/%ZZ`) responde 500 antes de pasar por la sesión. Viene de `manejo-errores.ts`, que no reconoce ese error y cae en el 500 genérico.
 
 # Criterio sobre el SSOT
 - La fuente de verdad es `../petflow-workspace/SSOT.md`, pero no es una biblia: puede faltar algo o estar desactualizado. Se respeta salvo que Nahuel indique lo contrario.
