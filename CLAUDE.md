@@ -366,7 +366,8 @@ Primeros endpoints del dominio Inventario sobre las tablas de #63. Sin cambios d
   - **`P2002` real, marcas:** dos `crearMarca` en paralelo, sin la comprobación previa: una `GUARDADA` y la otra `NOMBRE_DUPLICADO`. El error: `code: "P2002"`, `meta.modelName: "Marca"`, `meta.driverAdapterError.cause` con `originalCode: "23505"`, `kind: "UniqueConstraintViolation"` y `constraint.index: "marcas_nombre_lower_key"`; no hay `meta.target`.
   - **`P2002` real, proveedores:** validado por HTTP: en tres pares de altas simultáneas hubo un 201 y un 409, y los ids 4, 6 y 8 quedaron sin usar (cada perdedor llegó al índice). La forma del error no se observó: la llamada directa en paralelo falló con `P2028`.
   - **Tiempos:** medidos **desde una PC contra Supabase**; hay que repetirlos contra el deploy. Consultas simples, unos 250 a 330 ms; listado, 2,2 a 4,7 s (hasta 9,7 s en la primera tanda); alta, 2,3 a 5,2 s; edición, 3,4 a 6,0 s.
-  - **No se probó:** marcas y proveedores con rol Gerente (se usó Gestor Comercial; Gerente solo en categorías), Swagger ni el deploy.
+  - **Rol Gerente:** además de categorías, se probaron `GET /api/marcas`, `GET /api/proveedores`, `GET /api/proveedores/:idProveedor` y `POST /api/marcas` (todos coincidieron). El resto de las pruebas se hizo con Gestor Comercial.
+  - **No se probó:** con Gerente, el alta, la edición ni el cambio de estado de proveedores (comparten `requerirRol` con Gestor Comercial); Swagger ni el deploy.
 
 # Criterio sobre el SSOT
 - La fuente de verdad es `../petflow-workspace/SSOT.md`, pero no es una biblia: puede faltar algo o estar desactualizado. Se respeta salvo que Nahuel indique lo contrario.
