@@ -44,10 +44,10 @@ type FilaSqlElemento = FilaSqlProducto & {
 /** El listado siempre trae al menos una fila: si la página está vacía, solo el total y el resto en NULL. */
 type FilaSqlPagina = FilaSqlElemento | { total_registros: number; id_producto: null };
 
-/** Fila del detalle. Las listas llegan como JSON ya interpretado. */
+/** Fila del detalle. Las listas deben llegar como JSON ya interpretado; `exigirArreglo` lo comprueba. */
 type FilaSqlDetalle = FilaSqlProducto & {
-  imagenes: ImagenDeProducto[];
-  proveedores: ProveedorDeProducto[];
+  imagenes: unknown;
+  proveedores: unknown;
   motivo_baja?: MotivoBajaProducto | null;
   detalle_baja?: string | null;
 };
@@ -87,6 +87,22 @@ function convertirFilaProducto(fila: FilaSqlProducto): ProductoLeido {
     codigoBarras: fila.codigo_barras,
     ...(fila.costo_texto !== undefined && { costo: fila.costo_texto }),
   };
+}
+
+/**
+ * Comprueba que una columna de `json_agg` haya llegado como arreglo. `$queryRaw` no valida tipos: si llegara como texto,
+ * la respuesta saldría con el contrato roto y sin ningún error. El texto no se interpreta a propósito: taparía la causa.
+ * @param valor Lo que entregó la base.
+ * @param columna Nombre de la columna, para el log.
+ * @returns El mismo arreglo.
+ * @throws {Error} Si no es un arreglo; termina en 500.
+ */
+function exigirArreglo<Elemento>(valor: unknown, columna: string): Elemento[] {
+  if (!Array.isArray(valor)) {
+    // El valor no va en el mensaje: solo qué columna falló y con qué tipo llegó
+    throw new Error(`La columna "${columna}" del detalle de producto no llegó como arreglo (llegó ${typeof valor})`);
+  }
+  return valor as Elemento[];
 }
 
 // --- CONSULTAS ---
@@ -196,8 +212,8 @@ export async function buscarProductoPorId(
   }
   return {
     ...convertirFilaProducto(fila),
-    imagenes: fila.imagenes,
-    proveedores: fila.proveedores,
+    imagenes: exigirArreglo<ImagenDeProducto>(fila.imagenes, "imagenes"),
+    proveedores: exigirArreglo<ProveedorDeProducto>(fila.proveedores, "proveedores"),
     ...(fila.motivo_baja !== undefined && { motivoBaja: fila.motivo_baja }),
     ...(fila.detalle_baja !== undefined && { detalleBaja: fila.detalle_baja }),
   };
