@@ -2602,7 +2602,9 @@ const descripcionesParametrosCatalogo: Record<string, string> = {
   cantidadPorPagina: `Filas por página, entero entre 1 y ${CANTIDAD_POR_PAGINA_MAXIMA}. Por defecto ${CANTIDAD_POR_PAGINA_PREDETERMINADA}.`,
   busqueda:
     `Texto contenido en el nombre (máximo ${BUSQUEDA_LONGITUD_MAXIMA}), sin distinguir mayúsculas. Vacío equivale a no buscar. ` +
-    "`%` y `_` actúan como comodines y la barra `\\` como escape.",
+    "`%` y `_` actúan como comodines. La barra invertida `\\` escapa al carácter que le sigue, que se busca literal " +
+    "(`\\%` busca un `%` y `\\\\` una barra). Una barra sin pareja al final se combina con el `%` que agrega el sistema: " +
+    "`abc\\` busca los nombres que terminan en `abc%`.",
   idCategoria:
     "Id de categoría (entero positivo). Para no filtrar se OMITE: enviarlo vacío es 400. Una categoría inexistente devuelve lista vacía.",
   estado: "`ACTIVO` (por defecto), `INACTIVO` o `TODOS`. Para usar el valor por defecto se OMITE: enviarlo vacío es 400.",
