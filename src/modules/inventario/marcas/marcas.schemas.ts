@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { textoLibre } from "../inventario.texto.js";
 
 // --- CONSTANTES ---
 
@@ -9,12 +10,11 @@ export const NOMBRE_MARCA_LONGITUD_MAXIMA = 100;
 
 /**
  * Contrato de entrada del body de `POST /api/marcas`.
- * El nombre se recorta antes de validar su largo. Las claves desconocidas (por ejemplo `estado`) se descartan.
+ * El nombre se normaliza y se recorta antes de validar su largo. Las claves desconocidas (por ejemplo `estado`)
+ * se descartan.
  */
 export const datosMarcaSchema = z.object({
-  nombre: z
-    .string({ error: "El nombre de la marca es obligatorio y debe ser texto" })
-    .trim()
+  nombre: textoLibre("El nombre de la marca es obligatorio y debe ser texto", "El nombre de la marca")
     .min(1, "El nombre de la marca no puede estar vacío")
     .max(NOMBRE_MARCA_LONGITUD_MAXIMA, `El nombre de la marca admite hasta ${NOMBRE_MARCA_LONGITUD_MAXIMA} caracteres`),
 });

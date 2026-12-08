@@ -7,6 +7,7 @@ import {
   enteroDesdeTexto,
   PAGINA_MAXIMA,
 } from "../../ventas/ventas.schemas.js";
+import { textoLibre } from "../inventario.texto.js";
 
 // --- CONSTANTES ---
 
@@ -31,13 +32,12 @@ export const FILTRO_ESTADO_TODOS = "TODOS";
 
 /**
  * Texto opcional: omitido, `null`, vacío o solo con espacios se guardan como `null`.
+ * @param esquema Esquema de texto del que parte, que ya recorta los extremos.
  * @param descripcion Nombre del campo con artículo, para los mensajes.
  * @param longitudMaxima Máximo de caracteres, medido después de recortar.
  */
-function textoOpcional(descripcion: string, longitudMaxima: number) {
-  return z
-    .string({ error: `${descripcion} debe ser texto` })
-    .trim()
+function textoOpcional(esquema: z.ZodString, descripcion: string, longitudMaxima: number) {
+  return esquema
     .max(longitudMaxima, `${descripcion} admite hasta ${longitudMaxima} caracteres`)
     .nullish()
     .transform((texto) => (texto === undefined || texto === null || texto === "" ? null : texto));
@@ -78,15 +78,18 @@ const telefonoProveedorSchema = z
  * (omitida = no tocar). Las claves desconocidas (por ejemplo `estado`) se descartan.
  */
 export const datosProveedorSchema = z.object({
-  razonSocial: z
-    .string({ error: "La razón social es obligatoria y debe ser texto" })
-    .trim()
+  razonSocial: textoLibre("La razón social es obligatoria y debe ser texto", "La razón social")
     .min(1, "La razón social no puede estar vacía")
     .max(RAZON_SOCIAL_LONGITUD_MAXIMA, `La razón social admite hasta ${RAZON_SOCIAL_LONGITUD_MAXIMA} caracteres`),
   telefono: telefonoProveedorSchema,
-  personaContacto: textoOpcional("La persona de contacto", PERSONA_CONTACTO_LONGITUD_MAXIMA),
-  // El formato se valida después de normalizar: así un email vacío es `null` y no un email inválido
-  email: textoOpcional("El email", EMAIL_LONGITUD_MAXIMA).pipe(
+  personaContacto: textoOpcional(
+    textoLibre("La persona de contacto debe ser texto", "La persona de contacto"),
+    "La persona de contacto",
+    PERSONA_CONTACTO_LONGITUD_MAXIMA,
+  ),
+  // El formato se valida después de recortar: así un email vacío es `null` y no un email inválido.
+  // No usa `textoLibre`: el formato ya rechaza el carácter nulo y cualquier letra fuera de ASCII.
+  email: textoOpcional(z.string({ error: "El email debe ser texto" }).trim(), "El email", EMAIL_LONGITUD_MAXIMA).pipe(
     z.email("El email no tiene un formato válido").nullable(),
   ),
   categorias: listaOpcionalDeIds("categorías", "categoría"),
@@ -100,9 +103,7 @@ export const datosProveedorSchema = z.object({
 export const consultarProveedoresSchema = z.object({
   pagina: enteroDesdeTexto(1, PAGINA_MAXIMA).default(1),
   cantidadPorPagina: enteroDesdeTexto(1, CANTIDAD_POR_PAGINA_MAXIMA).default(CANTIDAD_POR_PAGINA_PREDETERMINADA),
-  busqueda: z
-    .string({ error: "La búsqueda debe ser un único texto" })
-    .trim()
+  busqueda: textoLibre("La búsqueda debe ser un único texto", "La búsqueda")
     .max(BUSQUEDA_LONGITUD_MAXIMA, `La búsqueda admite hasta ${BUSQUEDA_LONGITUD_MAXIMA} caracteres`)
     .optional(),
   estado: z
