@@ -6,7 +6,10 @@ import { cajaRouter } from "./modules/caja/caja.routes.js";
 import { cambiosMercaderiaRouter } from "./modules/cambios-mercaderia/cambios-mercaderia.routes.js";
 import { cuentasCorrientesRouter } from "./modules/cuentas-corrientes/cuentas-corrientes.routes.js";
 import { deudoresRouter } from "./modules/deudores/deudores.routes.js";
+import { categoriasRouter } from "./modules/inventario/categorias/categorias.routes.js";
 import { inventarioRouter } from "./modules/inventario/inventario.routes.js";
+import { marcasRouter } from "./modules/inventario/marcas/marcas.routes.js";
+import { proveedoresRouter } from "./modules/inventario/proveedores/proveedores.routes.js";
 import { ventasRouter } from "./modules/ventas/ventas.routes.js";
 import { configurarZodEnCastellano } from "./shared/configuracion-zod.js";
 import { manejarErrorInesperado, manejarErrorLecturaCuerpo, manejarRutaInexistente } from "./shared/manejo-errores.js";
@@ -43,6 +46,9 @@ app.use("/api/cambios-mercaderia", cambiosMercaderiaRouter);
 app.use("/api/deudores", deudoresRouter);
 app.use("/api/cuentas-corrientes", cuentasCorrientesRouter);
 app.use("/api/productos", inventarioRouter);
+app.use("/api/categorias", categoriasRouter);
+app.use("/api/marcas", marcasRouter);
+app.use("/api/proveedores", proveedoresRouter);
 app.use("/api/medios-pago", cajaRouter);
 
 // --- MANEJO DE ERRORES ---
