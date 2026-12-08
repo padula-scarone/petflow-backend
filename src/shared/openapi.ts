@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EstadoRegistro, FormatoVenta, MotivoBajaProducto, UnidadMedida } from "../generated/prisma/enums.js";
 import { iniciarSesionSchema } from "../modules/auth/auth.schemas.js";
 import { CODIGOS_ERROR_CAMBIO } from "../modules/cambios-mercaderia/cambios-mercaderia.errors.js";
 import {
@@ -54,6 +55,8 @@ import {
   proveedorParametrosSchema,
   RAZON_SOCIAL_LONGITUD_MAXIMA,
 } from "../modules/inventario/proveedores/proveedores.schemas.js";
+import { CODIGOS_ERROR_PRODUCTO } from "../modules/inventario/productos/productos.errors.js";
+import { consultarCatalogoSchema, productoParametrosSchema } from "../modules/inventario/productos/productos.schemas.js";
 import {
   CANTIDAD_POR_PAGINA_MAXIMA,
   anularVentaCuerpoSchema,
@@ -2380,18 +2383,18 @@ const proveedorGuardado = respuestaInventario({
   proveedor: proveedorDetalle,
 });
 
-/** Error de marcas y proveedores. `errores` solo viene en el 400 de validación y `codigo` solo en los de negocio. */
+/** Error de Inventario. `errores` solo viene en el 400 de validación y `codigo` solo en los de negocio. */
 const errorInventario = {
   type: "object",
   properties: {
     ...errorValidacion.properties,
     mensaje: { type: "string", example: "La marca 99 no existe" },
-    codigo: { type: "string", enum: [...CODIGOS_ERROR_MARCA, ...CODIGOS_ERROR_PROVEEDOR] },
+    codigo: { type: "string", enum: [...CODIGOS_ERROR_MARCA, ...CODIGOS_ERROR_PROVEEDOR, ...CODIGOS_ERROR_PRODUCTO] },
   },
   required: ["exito", "mensaje"],
 };
 
-/** Respuesta de error de marcas y proveedores con su descripción. */
+/** Respuesta de error de Inventario con su descripción. */
 function falloInventario(descripcion: string) {
   return { description: descripcion, content: { "application/json": { schema: errorInventario } } };
 }
@@ -2507,6 +2510,123 @@ function operacionEstadoProveedor(resumen: string, codigoConflicto: string) {
     },
   };
 }
+
+// --- INVENTARIO: CATÁLOGO DE PRODUCTOS ---
+
+const elementoCatalogo = {
+  type: "object",
+  properties: {
+    idProducto: { type: "integer", example: 1 },
+    nombre: { type: "string", example: "Alimento balanceado perro adulto 15 kg" },
+    categoria: categoriaInventario,
+    unidadMedida: { type: "string", enum: Object.values(UnidadMedida), description: "Cómo se cuenta el stock" },
+    formatoVenta: { type: "string", enum: Object.values(FormatoVenta), description: "Cómo se vende" },
+    precio: { type: "string", example: "45000.00", description: "Precio de venta, texto con 2 decimales" },
+    stockFisico: { type: "string", example: "12.000", description: "Texto con 3 decimales" },
+    stockMinimo: { type: "string", example: "2.000", description: "Texto con 3 decimales" },
+    estado: { type: "string", enum: Object.values(EstadoRegistro) },
+    codigoBarras: { type: "string", nullable: true, example: "7790000000001" },
+    imagenPrincipal: {
+      type: "string",
+      nullable: true,
+      example: "https://example.com/imagen.jpg",
+      description: "Dirección pública de la imagen principal; nula si no tiene",
+    },
+    costo: {
+      type: "string",
+      example: "30000.00",
+      description: "Texto con 2 decimales. Solo GERENTE y GESTOR_COMERCIAL: para el Vendedor la clave no existe",
+    },
+  },
+  required: [
+    "idProducto",
+    "nombre",
+    "categoria",
+    "unidadMedida",
+    "formatoVenta",
+    "precio",
+    "stockFisico",
+    "stockMinimo",
+    "estado",
+    "codigoBarras",
+    "imagenPrincipal",
+  ],
+};
+
+const detalleProducto = {
+  type: "object",
+  properties: {
+    ...elementoCatalogo.properties,
+    proveedores: {
+      type: "array",
+      description: "Por razón social; vacía si no tiene. Incluye los inactivos",
+      items: {
+        type: "object",
+        properties: {
+          idProveedor: { type: "integer", example: 1 },
+          razonSocial: { type: "string", example: "Distribuidora Ejemplo" },
+          estado: { type: "string", enum: Object.values(EstadoRegistro) },
+        },
+        required: ["idProveedor", "razonSocial", "estado"],
+      },
+    },
+    imagenes: {
+      type: "array",
+      description: "La principal primero; vacía si no tiene",
+      items: {
+        type: "object",
+        properties: {
+          idImagen: { type: "integer", example: 1 },
+          url: { type: "string", example: "https://example.com/imagen.jpg" },
+          esPrincipal: { type: "boolean", example: true },
+        },
+        required: ["idImagen", "url", "esPrincipal"],
+      },
+    },
+    desactivacion: {
+      type: "object",
+      description:
+        "Solo GERENTE y GESTOR_COMERCIAL, y solo si el producto está INACTIVO. Ambos nulos si no hay motivo registrado",
+      properties: {
+        motivo: { type: "string", nullable: true, enum: [...Object.values(MotivoBajaProducto), null] },
+        detalle: { type: "string", nullable: true, example: "Detalle de la baja" },
+      },
+      required: ["motivo", "detalle"],
+    },
+  },
+  required: [...elementoCatalogo.required, "proveedores", "imagenes"],
+};
+
+const descripcionesParametrosCatalogo: Record<string, string> = {
+  pagina: `Número de página, entero entre 1 y ${PAGINA_MAXIMA}. Por defecto 1.`,
+  cantidadPorPagina: `Filas por página, entero entre 1 y ${CANTIDAD_POR_PAGINA_MAXIMA}. Por defecto ${CANTIDAD_POR_PAGINA_PREDETERMINADA}.`,
+  busqueda:
+    `Texto contenido en el nombre (máximo ${BUSQUEDA_LONGITUD_MAXIMA}), sin distinguir mayúsculas. Vacío equivale a no buscar. ` +
+    "`%` y `_` actúan como comodines y la barra `\\` como escape.",
+  idCategoria:
+    "Id de categoría (entero positivo). Para no filtrar se OMITE: enviarlo vacío es 400. Una categoría inexistente devuelve lista vacía.",
+  estado: "`ACTIVO` (por defecto), `INACTIVO` o `TODOS`. Para usar el valor por defecto se OMITE: enviarlo vacío es 400.",
+};
+const esquemaConsultaCatalogo = z.toJSONSchema(consultarCatalogoSchema, { io: "input", target: "draft-7" });
+const parametrosCatalogo = Object.entries(esquemaConsultaCatalogo.properties ?? {}).map(([nombre, esquema]) => ({
+  name: nombre,
+  in: "query",
+  required: false,
+  description: descripcionesParametrosCatalogo[nombre],
+  schema: esquema,
+}));
+
+const esquemaParametrosProducto = z.toJSONSchema(productoParametrosSchema, { io: "input", target: "draft-7" });
+const parametroIdProductoCatalogo = {
+  name: "idProducto",
+  in: "path",
+  required: true,
+  description: `Id del producto: entero positivo (máximo ${ID_PRODUCTO_MAXIMO}).`,
+  schema: (esquemaParametrosProducto.properties ?? {}).idProducto,
+};
+
+const rolesConsultaCatalogo =
+  "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE). El Vendedor no recibe datos de gestión.";
 
 // --- DOCUMENTO OPENAPI ---
 
@@ -2632,6 +2752,52 @@ export const openapiDocument = {
             description: "Sugerencias; cualquiera de las dos listas puede venir vacía",
             content: { "application/json": { schema: sugerenciasConsultadas } },
           },
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/productos/catalogo": {
+      get: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Consultar el catálogo de productos (paginado)",
+        description:
+          "Solo consulta; es independiente de `GET /api/productos` (el buscador del carrito). Por nombre ascendente e id. " +
+          "`idCategoria` y `estado` se omiten, no se envían vacíos. Una página fuera de rango devuelve lista vacía con el total real. " +
+          rolesConsultaCatalogo,
+        parameters: parametrosCatalogo,
+        responses: {
+          "200": exitoInventario(
+            "Página del catálogo; vacía si no hay coincidencias",
+            respuestaInventario({
+              productos: { type: "array", items: elementoCatalogo },
+              paginacion: {
+                type: "object",
+                properties: {
+                  pagina: { type: "integer", example: 1 },
+                  cantidadPorPagina: { type: "integer", example: 20 },
+                  totalRegistros: { type: "integer", example: 1 },
+                  totalPaginas: { type: "integer", example: 1 },
+                },
+              },
+            }),
+          ),
+          "400": falloInventario("Parámetros de consulta inválidos"),
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/productos/{idProducto}": {
+      get: {
+        tags: ["Inventario"],
+        security: [{ bearerAuth: [] }],
+        summary: "Consultar un producto",
+        description: `Con sus proveedores e imágenes, en cualquier estado. ${rolesConsultaCatalogo}`,
+        parameters: [parametroIdProductoCatalogo],
+        responses: {
+          "200": exitoInventario("Producto", respuestaInventario({ producto: detalleProducto })),
+          "400": falloInventario("`idProducto` inválido"),
+          "404": falloInventario("`PRODUCTO_NO_ENCONTRADO`"),
           ...respuestasProteccion,
         },
       },
