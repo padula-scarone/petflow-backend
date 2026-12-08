@@ -99,6 +99,9 @@ model Usuario {
   cambios      CambioMercaderia[]
   cambiosAnulados CambioMercaderia[] @relation("CambioUsuarioAnulacion")
   cobrosDeudor CobroDeudor[]
+  productosDadosDeBaja Producto[]          @relation("ProductoUsuarioBaja")
+  ingresosMercaderia   IngresoMercaderia[] @relation("IngresoUsuarioRegistro")
+  movimientosStock     MovimientoStock[]   @relation("MovimientoUsuarioRegistro")
 
   @@map("usuarios")
 }
@@ -126,6 +129,7 @@ model Categoria {
 
   productos   Producto[]
   atributos   CategoriaAtributo[]
+  proveedores ProveedorCategoria[]
 
   @@map("categorias")
 }
@@ -159,6 +163,15 @@ model Producto {
   // Kilos que pesa una unidad (una bolsa). Nulo si no aplica o no está cargado; sin peso no se admite bolsa abierta
   pesoUnitario     Decimal?       @map("peso_unitario") @db.Decimal(10, 3)
   estado           EstadoRegistro @default(ACTIVO)
+  // Como se cuenta el stock. No confundir con formatoVenta (como se vende: unidad o granel), que usa Ventas (decision 33)
+  unidadMedida     UnidadMedida   @default(UNIDAD) @map("unidad_medida")
+  // Umbral para las alertas de reposicion
+  stockMinimo      Decimal        @default(1.000) @map("stock_minimo") @db.Decimal(10, 3)
+  // Auditoria de la baja logica (estado INACTIVO): por que, cuando y quien. Nulos si no hay una baja registrada (decisiones 4, 11 y 12)
+  motivoBaja       MotivoBajaProducto? @map("motivo_baja")
+  detalleBaja      String?        @map("detalle_baja") @db.VarChar(200)
+  fechaHoraBaja    DateTime?      @map("fecha_hora_baja") @db.Timestamptz(6)
+  idUsuarioBaja    Int?           @map("id_usuario_baja")
 
   categoria             Categoria          @relation(fields: [idCategoria], references: [idCategoria])
   productoGranel        Producto?          @relation("ProductoGranel", fields: [idProductoGranel], references: [idProducto])
@@ -167,7 +180,16 @@ model Producto {
   cambiosDevueltos      CambioMercaderia[] @relation("CambioProductoDevuelto")
   cambiosStockIngresado CambioMercaderia[] @relation("CambioProductoStockIngresado")
   cambiosEntregados     CambioMercaderia[] @relation("CambioProductoEntregado")
+  // Acciones declaradas porque, al ser opcional, Prisma asumiria SetNull y la base tiene Restrict
+  usuarioBaja           Usuario?           @relation("ProductoUsuarioBaja", fields: [idUsuarioBaja], references: [idUsuario], onDelete: Restrict, onUpdate: Cascade, map: "productos_id_usuario_baja_fkey")
+  proveedores           ProductoProveedor[]
+  detallesIngreso       DetalleIngreso[]
+  movimientosStock      MovimientoStock[]
+  imagenes              ImagenProducto[]
 
+  // El nombre ademas es unico sin distinguir mayusculas (decision 9; productos_nombre_lower_key, no modelado por Prisma)
+  @@index([idCategoria], map: "productos_id_categoria_idx")
+  @@index([estado], map: "productos_estado_idx")
   @@map("productos")
 }
 
@@ -241,6 +263,7 @@ model Venta {
   detalles DetalleVenta[]
   cambiosOriginados CambioMercaderia[]
   detallesCobroDeudor DetalleCobroDeudor[]
+  movimientosStock    MovimientoStock[]
 
   @@index([fechaHora])
   @@index([estado])
@@ -342,6 +365,7 @@ model CambioMercaderia {
   // Replica las acciones de la FK que ya existe en la base: al ser opcional, Prisma tendria otros valores por defecto
   productoEntregado Producto?   @relation("CambioProductoEntregado", fields: [idProductoEntregado], references: [idProducto], onDelete: Restrict, onUpdate: Cascade)
   medioPago         MedioPago?  @relation(fields: [idMedioPago], references: [idMedioPago])
+  movimientosStock  MovimientoStock[]
 
   @@index([fechaHora])
   @@index([idVentaOriginal])
@@ -425,4 +449,230 @@ model PagoCobroDeudor {
 
   @@unique([idCobroDeudor, idMedioPago], map: "pagos_cobro_deudor_id_cobro_deudor_id_medio_pago_key")
   @@map("pagos_cobro_deudor")
+}
+
+// --- INVENTARIO: ENUMS ---
+// Las tablas, columnas y enums de Inventario se crean a mano en Supabase; Prisma solo los mapea.
+// Las opciones de los enums son listas fijas (decision 17).
+//
+// Existen en la base y NO se declaran aqui porque Prisma no los modela:
+//  - productos_nombre_lower_key: unico sobre lower(nombre) en productos
+//  - marcas_nombre_lower_key: unico sobre lower(nombre) en marcas
+//  - proveedores_razon_social_lower_key: unico sobre lower(razon_social) en proveedores
+//  - imagenes_producto_principal_key: unico parcial sobre imagenes_producto(id_producto) WHERE es_principal
+//  - restricciones CHECK, por ejemplo stock_fisico >= 0 en productos (decision 3: el stock nunca es negativo) y el origen segun el tipo en movimientos_stock
+// Los tres primeros impiden repetir un nombre que solo cambia en mayusculas (decision 9); el cuarto, dos imagenes principales (decision 14).
+
+/// Como se cuenta el stock de un producto. Es un dato distinto de FormatoVenta (unidad o granel), que usa Ventas (decision 33).
+enum UnidadMedida {
+  UNIDAD
+  KILOGRAMO
+  LITRO
+
+  @@map("unidad_medida")
+}
+
+/// Por que se dio de baja un producto. Respalda la baja logica: el producto no se borra, queda INACTIVO con su motivo (decisiones 4, 11 y 12).
+enum MotivoBajaProducto {
+  VENCIDO
+  DESCONTINUADO
+  YA_NO_LO_QUIEREN
+  ERROR_DE_CARGA
+  OTRO
+
+  @@map("motivo_baja_producto")
+}
+
+/// Operacion que origino un movimiento de stock. Respalda que todo cambio de stock quede registrado, tambien el que hace Ventas (decision 36).
+enum TipoMovimientoStock {
+  // Solo se registra si el stock inicial es mayor que 0 (decisiones 5 y 31)
+  STOCK_INICIAL
+  INGRESO
+  AJUSTE
+  VENTA
+  ANULACION_VENTA
+  DEVOLUCION
+  ENTREGA_CAMBIO
+  ANULACION_CAMBIO
+
+  @@map("tipo_movimiento_stock")
+}
+
+/// Causa de un ajuste manual de stock (movimiento de tipo AJUSTE) (decision 23).
+enum MotivoAjusteStock {
+  ROTURA
+  VENCIMIENTO
+  CONSUMO_INTERNO
+  DESAJUSTE_FRACCIONAMIENTO_GRANEL
+  CORRECCION_CONTEO
+  OTRO
+
+  @@map("motivo_ajuste_stock")
+}
+
+// --- INVENTARIO: PROVEEDORES Y MARCAS ---
+
+/// Marca que comercializan los proveedores. Baja logica por estado: no se borra.
+/// Los productos no apuntan a una marca por decision de modelado: las marcas solo se vinculan con proveedores (decision 18).
+model Marca {
+  idMarca Int            @id @default(autoincrement()) @map("id_marca")
+  // Unico sin distinguir mayusculas (decision 9; marcas_nombre_lower_key)
+  nombre  String         @db.VarChar(100)
+  estado  EstadoRegistro @default(ACTIVO)
+
+  proveedores ProveedorMarca[]
+
+  @@map("marcas")
+}
+
+/// Proveedor del directorio. Baja logica por estado: no se borra, porque sus ingresos de mercaderia lo referencian.
+model Proveedor {
+  idProveedor     Int            @id @default(autoincrement()) @map("id_proveedor")
+  // Unica sin distinguir mayusculas (decision 9; proveedores_razon_social_lower_key)
+  razonSocial     String         @map("razon_social") @db.VarChar(100)
+  telefono        String         @db.VarChar(15)
+  personaContacto String?        @map("persona_contacto") @db.VarChar(100)
+  email           String?        @db.VarChar(150)
+  estado          EstadoRegistro @default(ACTIVO)
+
+  categorias ProveedorCategoria[]
+  marcas     ProveedorMarca[]
+  productos  ProductoProveedor[]
+  ingresos   IngresoMercaderia[]
+
+  @@index([estado], map: "proveedores_estado_idx")
+  @@map("proveedores")
+}
+
+/// Categorias de productos que abastece un proveedor (muchos a muchos, decision 18).
+model ProveedorCategoria {
+  idProveedor Int @map("id_proveedor")
+  idCategoria Int @map("id_categoria")
+
+  proveedor Proveedor @relation(fields: [idProveedor], references: [idProveedor], onDelete: Restrict, onUpdate: Cascade, map: "proveedor_categorias_id_proveedor_fkey")
+  categoria Categoria @relation(fields: [idCategoria], references: [idCategoria], onDelete: Restrict, onUpdate: Cascade, map: "proveedor_categorias_id_categoria_fkey")
+
+  @@id([idProveedor, idCategoria])
+  @@index([idCategoria], map: "proveedor_categorias_id_categoria_idx")
+  @@map("proveedor_categorias")
+}
+
+/// Marcas que comercializa un proveedor (muchos a muchos, decision 18).
+model ProveedorMarca {
+  idProveedor Int @map("id_proveedor")
+  idMarca     Int @map("id_marca")
+
+  proveedor Proveedor @relation(fields: [idProveedor], references: [idProveedor], onDelete: Restrict, onUpdate: Cascade, map: "proveedor_marcas_id_proveedor_fkey")
+  marca     Marca     @relation(fields: [idMarca], references: [idMarca], onDelete: Restrict, onUpdate: Cascade, map: "proveedor_marcas_id_marca_fkey")
+
+  @@id([idProveedor, idMarca])
+  @@index([idMarca], map: "proveedor_marcas_id_marca_idx")
+  @@map("proveedor_marcas")
+}
+
+/// Proveedores que venden cada producto (muchos a muchos, decision 29).
+model ProductoProveedor {
+  idProducto  Int @map("id_producto")
+  idProveedor Int @map("id_proveedor")
+
+  producto  Producto  @relation(fields: [idProducto], references: [idProducto], onDelete: Restrict, onUpdate: Cascade, map: "producto_proveedor_id_producto_fkey")
+  proveedor Proveedor @relation(fields: [idProveedor], references: [idProveedor], onDelete: Restrict, onUpdate: Cascade, map: "producto_proveedor_id_proveedor_fkey")
+
+  @@id([idProducto, idProveedor])
+  @@index([idProveedor], map: "producto_proveedor_id_proveedor_idx")
+  @@map("producto_proveedor")
+}
+
+// --- INVENTARIO: INGRESOS ---
+
+/// Recepcion de mercaderia de un proveedor: quien la registro, cuando, con que remito y por cuanto (decision 26).
+model IngresoMercaderia {
+  idIngreso    Int      @id @default(autoincrement()) @map("id_ingreso")
+  idProveedor  Int      @map("id_proveedor")
+  idUsuario    Int      @map("id_usuario")
+  fechaHora    DateTime @default(now()) @map("fecha_hora") @db.Timestamptz(6)
+  // Opcional (decision 21)
+  numeroRemito String?  @map("numero_remito") @db.VarChar(50)
+  // Lo calcula el servidor (decision 27)
+  total        Decimal  @db.Decimal(12, 2)
+
+  proveedor Proveedor        @relation(fields: [idProveedor], references: [idProveedor], onDelete: Restrict, onUpdate: Cascade, map: "ingresos_mercaderia_id_proveedor_fkey")
+  usuario   Usuario          @relation("IngresoUsuarioRegistro", fields: [idUsuario], references: [idUsuario], onDelete: Restrict, onUpdate: Cascade, map: "ingresos_mercaderia_id_usuario_fkey")
+  detalles  DetalleIngreso[]
+
+  @@index([idProveedor], map: "ingresos_mercaderia_id_proveedor_idx")
+  @@index([fechaHora], map: "ingresos_mercaderia_fecha_hora_idx")
+  @@map("ingresos_mercaderia")
+}
+
+/// Producto recibido en un ingreso, con la cantidad y el costo al que entro. Un producto figura una sola vez por ingreso (decision 34).
+model DetalleIngreso {
+  idDetalleIngreso Int     @id @default(autoincrement()) @map("id_detalle_ingreso")
+  idIngreso        Int     @map("id_ingreso")
+  idProducto       Int     @map("id_producto")
+  cantidad         Decimal @db.Decimal(10, 3)
+  // El ingreso actualiza el costo del producto, no su precio de venta (decision 13)
+  costoUnitario    Decimal @map("costo_unitario") @db.Decimal(10, 2)
+  subtotal         Decimal @db.Decimal(12, 2)
+
+  ingreso          IngresoMercaderia @relation(fields: [idIngreso], references: [idIngreso], onDelete: Restrict, onUpdate: Cascade, map: "detalles_ingreso_id_ingreso_fkey")
+  producto         Producto          @relation(fields: [idProducto], references: [idProducto], onDelete: Restrict, onUpdate: Cascade, map: "detalles_ingreso_id_producto_fkey")
+  movimientosStock MovimientoStock[]
+
+  @@unique([idIngreso, idProducto], map: "detalles_ingreso_id_ingreso_id_producto_key")
+  @@index([idProducto], map: "detalles_ingreso_id_producto_idx")
+  @@map("detalles_ingreso")
+}
+
+// --- INVENTARIO: MOVIMIENTOS DE STOCK ---
+
+/// Historial del stock: una fila por cada cambio de stock de un producto, con quien lo hizo y cuando.
+/// Decision 36: el cambio de stock y su movimiento se escriben en la misma transaccion, tambien en Ventas.
+model MovimientoStock {
+  idMovimiento     Int                 @id @default(autoincrement()) @map("id_movimiento")
+  idProducto       Int                 @map("id_producto")
+  tipo             TipoMovimientoStock
+  // Con signo (decision 36): positivo suma stock y negativo resta, porque un mismo tipo (por ejemplo AJUSTE) puede ir en los dos sentidos
+  cantidad         Decimal             @db.Decimal(10, 3)
+  // Stock del producto despues de este movimiento: permite auditar sin recalcular el historial
+  stockResultante  Decimal             @map("stock_resultante") @db.Decimal(10, 3)
+  idUsuario        Int                 @map("id_usuario")
+  fechaHora        DateTime            @default(now()) @map("fecha_hora") @db.Timestamptz(6)
+  motivoAjuste     MotivoAjusteStock?  @map("motivo_ajuste")
+  detalleMotivo    String?             @map("detalle_motivo") @db.VarChar(200)
+  // Origen del movimiento: segun el tipo apunta a un detalle de ingreso, una venta o un cambio (lo exige un CHECK)
+  idDetalleIngreso Int?                @map("id_detalle_ingreso")
+  idVenta          Int?                @map("id_venta")
+  idCambio         Int?                @map("id_cambio")
+
+  producto       Producto          @relation(fields: [idProducto], references: [idProducto], onDelete: Restrict, onUpdate: Cascade, map: "movimientos_stock_id_producto_fkey")
+  usuario        Usuario           @relation("MovimientoUsuarioRegistro", fields: [idUsuario], references: [idUsuario], onDelete: Restrict, onUpdate: Cascade, map: "movimientos_stock_id_usuario_fkey")
+  detalleIngreso DetalleIngreso?   @relation(fields: [idDetalleIngreso], references: [idDetalleIngreso], onDelete: Restrict, onUpdate: Cascade, map: "movimientos_stock_id_detalle_ingreso_fkey")
+  venta          Venta?            @relation(fields: [idVenta], references: [idVenta], onDelete: Restrict, onUpdate: Cascade, map: "movimientos_stock_id_venta_fkey")
+  cambio         CambioMercaderia? @relation(fields: [idCambio], references: [idCambio], onDelete: Restrict, onUpdate: Cascade, map: "movimientos_stock_id_cambio_fkey")
+
+  @@index([idProducto, fechaHora], map: "movimientos_stock_producto_fecha_idx")
+  @@index([tipo], map: "movimientos_stock_tipo_idx")
+  @@index([idDetalleIngreso], map: "movimientos_stock_detalle_ingreso_idx")
+  @@index([idVenta], map: "movimientos_stock_venta_idx")
+  @@index([idCambio], map: "movimientos_stock_cambio_idx")
+  @@map("movimientos_stock")
+}
+
+// --- INVENTARIO: IMAGENES ---
+
+/// Fotos de un producto. Como mucho una es la principal (decision 14; imagenes_producto_principal_key).
+model ImagenProducto {
+  idImagen           Int     @id @default(autoincrement()) @map("id_imagen")
+  idProducto         Int     @map("id_producto")
+  // Direccion con la que se muestra la imagen
+  url                String  @db.VarChar(500)
+  // Ubicacion del archivo dentro del almacenamiento, distinta de la url (decision 30)
+  rutaAlmacenamiento String  @map("ruta_almacenamiento") @db.VarChar(300)
+  esPrincipal        Boolean @default(false) @map("es_principal")
+
+  producto Producto @relation(fields: [idProducto], references: [idProducto], onDelete: Restrict, onUpdate: Cascade, map: "imagenes_producto_id_producto_fkey")
+
+  @@index([idProducto], map: "imagenes_producto_id_producto_idx")
+  @@map("imagenes_producto")
 }
