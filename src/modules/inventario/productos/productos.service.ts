@@ -42,8 +42,11 @@ function formatearCantidad(valor: string): string {
   return aDecimal(valor).toFixed(3);
 }
 
-/** Campos comunes al listado y al detalle. `costo` solo se agrega si la base lo entregó. */
-function convertirProducto(producto: ProductoLeido): Omit<ElementoCatalogo, "imagenPrincipal"> {
+/** Campos comunes al listado y al detalle. `costo` exige que el rol lo vea y que la base lo haya entregado. */
+function convertirProducto(
+  producto: ProductoLeido,
+  incluirDatosDeGestion: boolean,
+): Omit<ElementoCatalogo, "imagenPrincipal"> {
   return {
     idProducto: producto.idProducto,
     nombre: producto.nombre,
@@ -55,8 +58,9 @@ function convertirProducto(producto: ProductoLeido): Omit<ElementoCatalogo, "ima
     stockMinimo: formatearCantidad(producto.stockMinimo),
     estado: producto.estado,
     codigoBarras: producto.codigoBarras,
-    // Sin la clave (no como null) para quien no ve datos de gestión
-    ...(producto.costo !== undefined && { costo: formatearImporte(producto.costo) }),
+    // Sin la clave (no como null) para quien no ve datos de gestión. La marca se revisa aunque el repository ya
+    // excluya el costo: si una consulta llegara a traerlo, igual no sale en la respuesta
+    ...(incluirDatosDeGestion && producto.costo !== undefined && { costo: formatearImporte(producto.costo) }),
   };
 }
 
@@ -64,7 +68,7 @@ function convertirProducto(producto: ProductoLeido): Omit<ElementoCatalogo, "ima
 function convertirDetalle(producto: DetalleLeido, incluirDatosDeGestion: boolean): DetalleProducto {
   const imagenPrincipal = producto.imagenes.find((imagen) => imagen.esPrincipal);
   return {
-    ...convertirProducto(producto),
+    ...convertirProducto(producto, incluirDatosDeGestion),
     imagenPrincipal: imagenPrincipal?.url ?? null,
     proveedores: producto.proveedores,
     imagenes: producto.imagenes,
@@ -96,16 +100,21 @@ export async function consultarCatalogo(
     ...(consulta.estado !== FILTRO_ESTADO_TODOS && { estado: consulta.estado }),
   };
 
+  const incluirDatosDeGestion = puedeVerDatosDeGestion(rol);
+
   const pagina = await buscarPaginaCatalogo(
     filtro,
     calcularDesplazamiento(consulta.pagina, consulta.cantidadPorPagina),
     consulta.cantidadPorPagina,
-    puedeVerDatosDeGestion(rol),
+    incluirDatosDeGestion,
   );
 
   return {
     exito: true,
-    productos: pagina.filas.map((fila) => ({ ...convertirProducto(fila), imagenPrincipal: fila.imagenPrincipal })),
+    productos: pagina.filas.map((fila) => ({
+      ...convertirProducto(fila, incluirDatosDeGestion),
+      imagenPrincipal: fila.imagenPrincipal,
+    })),
     paginacion: {
       pagina: consulta.pagina,
       cantidadPorPagina: consulta.cantidadPorPagina,
