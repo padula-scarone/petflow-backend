@@ -9,6 +9,7 @@ import { deudoresRouter } from "./modules/deudores/deudores.routes.js";
 import { categoriasRouter } from "./modules/inventario/categorias/categorias.routes.js";
 import { inventarioRouter } from "./modules/inventario/inventario.routes.js";
 import { marcasRouter } from "./modules/inventario/marcas/marcas.routes.js";
+import { productosRouter } from "./modules/inventario/productos/productos.routes.js";
 import { proveedoresRouter } from "./modules/inventario/proveedores/proveedores.routes.js";
 import { ventasRouter } from "./modules/ventas/ventas.routes.js";
 import { configurarZodEnCastellano } from "./shared/configuracion-zod.js";
@@ -46,6 +47,8 @@ app.use("/api/cambios-mercaderia", cambiosMercaderiaRouter);
 app.use("/api/deudores", deudoresRouter);
 app.use("/api/cuentas-corrientes", cuentasCorrientesRouter);
 app.use("/api/productos", inventarioRouter);
+// Va después a propósito: su `/:idProducto` capturaría "sugerencias" si se montara antes
+app.use("/api/productos", productosRouter);
 app.use("/api/categorias", categoriasRouter);
 app.use("/api/marcas", marcasRouter);
 app.use("/api/proveedores", proveedoresRouter);
