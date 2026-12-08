@@ -307,7 +307,7 @@ Para consultar el modelo de datos relacional, los Casos de Uso Base (CUB) y las 
   - **SSOT adeudado** (CUB 1.2, paso 1 "Visualización"; texto a pasar al registro de cambios pendientes): "Cada venta de la grilla muestra hasta 2 de sus productos (nombre vigente, cantidad y formato de venta) y la cantidad total de renglones de la venta, en cualquier estado. Los renglones se muestran en orden de carga; si se filtra por producto, el producto buscado va primero. La grilla muestra lo vendido originalmente: los cambios de mercadería no la modifican. El detalle completo y los pagos siguen en la consulta de la venta."
 
 # Inventario: tablas (#63)
-Base del módulo Inventario (RF-INVENTARIO-01 a 06). Las tablas, columnas y enums se aplican a mano en Supabase y Prisma solo los mapea (nunca `db pull`, `db push` ni `migrate`). Marcas y proveedores (con sus vínculos) ya tienen endpoints (ver la sección siguiente); el resto de lo nuevo todavía no tiene endpoints ni lógica que lo use.
+Base del módulo Inventario (RF-INVENTARIO-01 a 06). Las tablas, columnas y enums se aplican a mano en Supabase y Prisma solo los mapea (nunca `db pull`, `db push` ni `migrate`). Marcas y proveedores (con sus vínculos) ya tienen endpoints (ver la sección siguiente) y el catálogo de productos lee `producto_proveedor` e `imagenes_producto` (#69); los ingresos y los movimientos de stock todavía no tienen endpoints ni lógica que los use.
 
 | Tabla (modelo) | Qué guarda |
 |---|---|
@@ -331,7 +331,7 @@ Base del módulo Inventario (RF-INVENTARIO-01 a 06). Las tablas, columnas y enum
 # Inventario: marcas, proveedores y categorías (#67)
 Primeros endpoints del dominio Inventario sobre las tablas de #63. Sin cambios de base de datos ni de `schema.prisma`; Ventas, Deudores y Seguridad no cambiaron.
 
-- **Ubicación:** `src/modules/inventario/` agrupa el dominio. Cada recurso nuevo tiene su subcarpeta (`categorias/`, `marcas/`, `proveedores/`) con sus capas CSD; los `inventario.*.ts` de la raíz siguen siendo los de productos. `inventario.respuestas.ts` arma las respuestas de error de marcas y proveedores. Los próximos recursos de Inventario van en su propia subcarpeta.
+- **Ubicación:** `src/modules/inventario/` agrupa el dominio. Cada recurso nuevo tiene su subcarpeta (`categorias/`, `marcas/`, `proveedores/`) con sus capas CSD; los `inventario.*.ts` de la raíz son los productos que usa Ventas (buscador del carrito y sugerencias) y el catálogo de gestión vive en `productos/` (#69). `inventario.respuestas.ts` arma las respuestas de error de marcas, proveedores y productos. Los próximos recursos de Inventario van en su propia subcarpeta.
 
 | Método y ruta | Roles | Éxito |
 |---|---|---|
@@ -368,6 +368,43 @@ Primeros endpoints del dominio Inventario sobre las tablas de #63. Sin cambios d
   - **Tiempos:** medidos **desde una PC contra Supabase**; hay que repetirlos contra el deploy. Consultas simples, unos 250 a 330 ms; listado, 2,2 a 4,7 s (hasta 9,7 s en la primera tanda); alta, 2,3 a 5,2 s; edición, 3,4 a 6,0 s.
   - **Rol Gerente:** además de categorías, se probaron `GET /api/marcas`, `GET /api/proveedores`, `GET /api/proveedores/:idProveedor` y `POST /api/marcas` (todos coincidieron). El resto de las pruebas se hizo con Gestor Comercial.
   - **No se probó:** con Gerente, el alta, la edición ni el cambio de estado de proveedores (comparten `requerirRol` con Gestor Comercial); Swagger ni el deploy.
+
+# Inventario: catálogo de productos, consulta (#69)
+Solo lectura (RF-INVENTARIO-01). Sin cambios de base de datos ni de `schema.prisma`. `GET /api/productos` y `GET /api/productos/sugerencias` (los que usa Ventas) no cambiaron de contrato ni de comportamiento.
+
+- **Ubicación:** `src/modules/inventario/productos/`, con sus capas CSD. El alta, la edición y la desactivación de productos van ahí.
+- **Montaje:** en `server.ts`, `productosRouter` va en `/api/productos` **después** de `inventarioRouter`; si se invierte, `/:idProducto` captura "sugerencias". Una ruta `GET` nueva de ese router va antes de `/:idProducto`. Un `GET /api/productos/<texto>` que antes daba 404 "Ruta no encontrada" ahora da 401 sin token y 400 con token.
+
+## Para el SSOT e informe
+
+| Método y ruta | Roles | Éxito | Sentencias a la base |
+|---|---|---|---|
+| `GET /api/productos/catalogo` | VENDEDOR, GESTOR_COMERCIAL, GERENTE | 200 `{ exito, productos, paginacion }` | 1 (página y total) |
+| `GET /api/productos/:idProducto` | los mismos | 200 `{ exito, producto }` | 1 |
+
+- **Parámetros del listado** (todos opcionales): `busqueda` (hasta 100; vacía no filtra), `idCategoria` (entero positivo), `estado` (`ACTIVO`, `INACTIVO` o `TODOS`), `pagina` (1) y `cantidadPorPagina` (20, máximo 100). `idCategoria` y `busqueda` ausentes no filtran, pero **`estado` ausente es `ACTIVO`**. `idCategoria=` y `estado=` vacíos dan 400: se omiten.
+- **Listado:** por nombre (según la intercalación de la base) e id. Una categoría inexistente o una búsqueda sin resultados dan 200 con lista vacía; una página fuera de rango, lista vacía con el total real.
+- **Cada elemento:** `idProducto`, `nombre`, `categoria { idCategoria, nombre }`, `unidadMedida` (`UNIDAD`, `KILOGRAMO` o `LITRO`: cómo se cuenta el stock), `formatoVenta` (`UNIDAD` o `GRANEL`: cómo se vende; decisión 33), `precio`, `stockFisico`, `stockMinimo`, `estado`, `codigoBarras` (nulo si no tiene), `imagenPrincipal` (url, o nulo) y `costo` según el rol. Importes como texto con 2 decimales (decisión 25) y stock con 3, como en Ventas. Ojo: el carrito usa `precioVenta` y `categoria` como texto.
+- **Detalle:** lo del listado más `proveedores [{ idProveedor, razonSocial, estado }]` (por razón social; incluye los inactivos), `imagenes [{ idImagen, url, esPrincipal }]` (la principal primero; la ruta de almacenamiento no se expone) y `desactivacion { motivo, detalle }`. Un producto `INACTIVO` lo consulta cualquier rol.
+- **Campos por rol:**
+
+| Campo | GERENTE y GESTOR_COMERCIAL | VENDEDOR |
+|---|---|---|
+| `costo` | sí | no: la clave no existe |
+| `desactivacion` | solo si está `INACTIVO` (`motivo` y `detalle` nulos si no hay motivo registrado) | no: la clave no existe |
+| `proveedores` (los tres campos) | sí | **sí**, aunque `/api/proveedores` le responda 403 |
+| el resto | sí | sí |
+
+- **El costo no sale de la base para el Vendedor:** lo decide `puedeVerDatosDeGestion` (lista de roles permitidos) y la sentencia del Vendedor no nombra `costo_actual`, `motivo_baja` ni `detalle_baja`. No es un borrado posterior de la respuesta.
+- **Búsqueda:** contiene, sin distinguir mayúsculas (distingue tildes). `%` y `_` actúan como comodines, como en deudores y proveedores, y **la barra `\` actúa como escape**: `\%` busca un `%` literal, `\\` busca una barra, y una barra sola no encuentra los nombres que la contienen.
+- **Errores:** 400 con `{ exito: false, mensaje, errores: [{ campo, mensaje }] }` y mensajes propios por campo; 401; 404 `{ exito: false, mensaje: "El producto N no existe", codigo: "PRODUCTO_NO_ENCONTRADO" }`.
+- **Por qué SQL propio (`$queryRaw`):** con el cliente de Prisma, cada relación es una sentencia aparte (medido: 4 en el listado y 5 en el detalle) y cada viaje a Supabase cuesta de 250 a 300 ms. `relationJoins` exigiría tocar `schema.prisma`. En el listado el total va en una subconsulta y la página se le une con `LEFT JOIN`; en el detalle, imágenes y proveedores van en subconsultas separadas (no se multiplican). Reglas: columnas nombradas una por una, `::text` en importes, cantidades y enums, y `::int` en el conteo. **TypeScript no valida los nombres de tablas y columnas.**
+
+## Verificación y deuda
+
+- **Verificación (sin Supabase):** `npm run build`; casos de los esquemas Zod; controller, service y repository reales contra un Postgres en memoria (PGlite, instalado fuera del repositorio) con tablas armadas desde `schema.prisma`, **sin** los índices sobre `lower(...)`, el índice parcial de imagen principal ni los `CHECK`.
+- **No se probó:** contra Supabase, por HTTP con autenticación real, los tiempos, Swagger ni el deploy.
+- **Deuda técnica:** el módulo importa de ventas (constantes de paginación, `calcularDesplazamiento`, `calcularTotalPaginas`, errores); los productos se leen en dos lugares con formas distintas (carrito en la raíz de `inventario`, catálogo en `productos/`); no hay tests automáticos.
 
 # Criterio sobre el SSOT
 - La fuente de verdad es `../petflow-workspace/SSOT.md`, pero no es una biblia: puede faltar algo o estar desactualizado. Se respeta salvo que Nahuel indique lo contrario.
