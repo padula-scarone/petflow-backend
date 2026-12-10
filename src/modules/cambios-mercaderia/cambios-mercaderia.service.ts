@@ -218,7 +218,7 @@ export function calcularReembolso(input: RegistrarReembolsoInput, lectura: Lectu
  * @param ingreso Peso devuelto (en `cantidadStockIngresado`) y peso nominal de una bolsa, si es bolsa abierta.
  * @returns El monto en pesos; 0 si no queda nada para devolver.
  */
-function calcularMontoReembolsable(
+export function calcularMontoReembolsable(
   venta: Pick<VentaParaReembolso, "totalPagado" | "subtotalBruto">,
   lineas: DetalleVentaParaReembolso[],
   cantidadDevuelta: Decimal,
@@ -324,7 +324,7 @@ export function calcularCambio(input: RegistrarCambioInput, lectura: LecturaCamb
  * Exige cantidad entera a un producto por unidad (1.5 bolsas no tiene sentido).
  * @throws {ErrorNegocioCambio} 400 si el producto es UNIDAD y la cantidad tiene decimales.
  */
-function validarCantidadEntera(producto: ProductoParaCambio, cantidad: Decimal): void {
+export function validarCantidadEntera(producto: ProductoParaCambio, cantidad: Decimal): void {
   if (producto.formatoVenta === "UNIDAD" && !cantidad.isInteger()) {
     throw crearErrorCantidadNoEntera(producto.nombre);
   }
@@ -338,7 +338,7 @@ function validarCantidadEntera(producto: ProductoParaCambio, cantidad: Decimal):
  * superar ese peso nominal ni ser cero.
  * @throws {ErrorNegocioCambio} 400 si el producto no admite bolsa abierta, si el peso es inválido o si los kilos no entran en la columna.
  */
-function calcularIngresoAlStock(
+export function calcularIngresoAlStock(
   input: Pick<RegistrarCambioInput, "esBolsaAbierta" | "pesoDevuelto">,
   devuelto: ProductoParaCambio,
   cantidadDevuelta: Decimal,
@@ -416,7 +416,7 @@ function validarVentaOriginal(
  * @returns Las líneas del producto y el precio unitario de la primera.
  * @throws {ErrorNegocioCambio} Producto ausente (400) o cantidad excedida (409).
  */
-function validarCantidadDisponible<Detalle extends DetalleVentaLeido>(
+export function validarCantidadDisponible<Detalle extends DetalleVentaLeido>(
   detalles: Detalle[],
   idVenta: number,
   idProductoDevuelto: number,
@@ -445,7 +445,7 @@ function validarCantidadDisponible<Detalle extends DetalleVentaLeido>(
 }
 
 /** Precio unitario × cantidad, redondeado a centavos. El producto es exacto: no hay desborde posible. */
-function calcularSubtotal(precioUnitario: Decimal, cantidad: Decimal): Decimal {
+export function calcularSubtotal(precioUnitario: Decimal, cantidad: Decimal): Decimal {
   return redondearAMoneda(precioUnitario.mul(cantidad));
 }
 
@@ -520,7 +520,7 @@ function resolverCobro(
  * Exige que el medio de pago pedido exista y esté activo.
  * @throws {ErrorNegocioCambio} 404 si no existe; 400 si está inactivo.
  */
-function validarMedioPago(idMedioPago: number, medioPago: MedioPagoParaCambio | null): MedioPagoParaCambio {
+export function validarMedioPago(idMedioPago: number, medioPago: MedioPagoParaCambio | null): MedioPagoParaCambio {
   if (medioPago === null) {
     throw crearErrorMedioPagoNoExiste(idMedioPago);
   }
@@ -542,7 +542,7 @@ function validarMedioPago(idMedioPago: number, medioPago: MedioPagoParaCambio | 
  * @param montoFinal Monto a cobrar: el saldo (el cambio no aplica recargo ni descuento).
  * @throws {ErrorNegocioCambio} 400 si el medio no es efectivo o el recibido no alcanza el monto final.
  */
-function calcularMontoRecibidoYVueltoCambio(
+export function calcularMontoRecibidoYVueltoCambio(
   idMedioPago: number,
   tipo: TipoMedioPago,
   montoRecibido: number | undefined,
