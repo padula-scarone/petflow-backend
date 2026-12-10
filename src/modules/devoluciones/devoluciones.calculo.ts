@@ -41,11 +41,30 @@ import type {
 
 // --- CONSTANTES ---
 
-/** Maximo de una columna decimal(12,2): 9.999.999.999,99 (valores, saldo neto y subtotales). */
-const MAXIMO_IMPORTE_COLUMNA = new Decimal("9999999999.99");
+// Una constante por precision de columna: lo que se valida aca es lo que la base admite, para que un valor demasiado
+// grande sea un 400 con mensaje y no un 500 por desborde numerico (22003) al escribir.
 
-/** Maximo de una columna decimal(10,3): 9.999.999,999 (cantidades y stock). */
-const MAXIMO_CANTIDAD_COLUMNA = new Decimal("9999999.999");
+/**
+ * Maximo de una columna decimal(12,2): 9.999.999.999,99.
+ * Columnas: `cambios_mercaderia.saldo_neto` y `monto_reembolsado`, `renglones_devueltos.valor_prorrateado` y
+ * `renglones_entregados.subtotal` (`monto_recibido` y `vuelto` los acota el esquema con el mismo valor).
+ */
+const MAXIMO_IMPORTE_12_2 = new Decimal("9999999999.99");
+
+/**
+ * Maximo de una columna decimal(10,2): 99.999.999,99.
+ * Columna: `cambios_mercaderia.saldo_resultante`, el espejo no negativo del saldo neto. Es mas chica que `saldo_neto`,
+ * asi que un saldo a cobrar entre este tope y el de 12,2 entra en una columna y en la otra no.
+ * Los precios y el costo (`precio_unitario*`, `costo_unitario_congelado*`) salen de columnas del mismo tipo y no pueden excederlo.
+ */
+const MAXIMO_IMPORTE_10_2 = new Decimal("99999999.99");
+
+/**
+ * Maximo de una columna decimal(10,3): 9.999.999,999.
+ * Columnas: las cantidades y el peso de los renglones y del encabezado, y `productos.stock_fisico`
+ * (el esquema acota lo pedido con el mismo valor; aca se valida el stock resultante).
+ */
+const MAXIMO_CANTIDAD_10_3 = new Decimal("9999999.999");
 
 // --- TIPOS INTERNOS ---
 
@@ -72,6 +91,8 @@ type EntregadoPreparado = {
  * cantidades enteras, bolsa abierta y peso); 409 (venta anulada, pendiente de pago o fiada); por cada renglon devuelto, en el
  * orden del pedido, 400 (producto ausente del ticket), 409 (cantidad) y 409 (sin monto); 400 (lo entregado no cubre los
  * cambios); el medio de pago (400, 404) y el efectivo (400); 409 (sin caja) y por ultimo 409 (stock insuficiente).
+ * Todo valor que no entre en su columna (subtotal, valor devuelto, monto reembolsado, saldo, stock resultante) es un 400
+ * en el punto donde se calcula, antes de escribir nada.
  * Todo importe y toda cantidad se calcula con Decimal exacto, sin pasar por `number`.
  * @param input Cuerpo validado de la devolucion.
  * @param lectura Recursos leidos de la BD dentro de la transaccion, con las filas ya bloqueadas.
@@ -104,7 +125,7 @@ export function calcularDevolucion(input: RegistrarDevolucionInput, lectura: Lec
     const cantidad = redondearACantidad(aDecimal(renglon.cantidadEntregada));
     validarCantidadEntera(producto, cantidad);
     const subtotal = calcularSubtotal(producto.precioVenta, cantidad);
-    if (subtotal.gt(MAXIMO_IMPORTE_COLUMNA)) {
+    if (subtotal.gt(MAXIMO_IMPORTE_12_2)) {
       throw crearErrorValorExcedeMaximo("El valor de lo entregado");
     }
     entregadosPreparados.push({
@@ -142,6 +163,10 @@ export function calcularDevolucion(input: RegistrarDevolucionInput, lectura: Lec
   const renglonesEntregados = entregadosPreparados.map((preparado) => preparado.calculado);
   const valorCambios = sumarValores(renglonesDevueltos.filter((renglon) => renglon.resolucion === "CAMBIO"));
   const valorReembolsos = sumarValores(renglonesDevueltos.filter((renglon) => renglon.resolucion === "REEMBOLSO"));
+  // Cada renglon entra en su columna, pero la suma de los reembolsos es la que se guarda en `monto_reembolsado`
+  if (valorReembolsos.gt(MAXIMO_IMPORTE_12_2)) {
+    throw crearErrorValorExcedeMaximo("El monto reembolsado");
+  }
   const valorEntregado = renglonesEntregados.reduce((suma, renglon) => suma.plus(renglon.subtotal), new Decimal(0));
   const saldoNeto = calcularSaldoNeto(valorEntregado, valorCambios, valorReembolsos);
 
@@ -239,6 +264,10 @@ function valuarRenglonesDevueltos(
     if (!valorProrrateado.gt(0)) {
       throw crearErrorSinMontoDevolvible(venta.idVenta, producto.idProducto);
     }
+    // El valor no puede superar lo pagado, pero lo pagado es una suma de pagos y puede no entrar en la columna
+    if (valorProrrateado.gt(MAXIMO_IMPORTE_12_2)) {
+      throw crearErrorValorExcedeMaximo(`El valor devuelto del producto ${producto.idProducto}`);
+    }
     valorYaReconocido = valorYaReconocido.plus(valorProrrateado);
 
     renglones.push({
@@ -280,8 +309,12 @@ export function calcularSaldoNeto(valorEntregado: Decimal, valorCambios: Decimal
     throw crearErrorEntregadoNoCubreCambio(valorEntregado.toFixed(2), valorCambios.toFixed(2));
   }
   const saldoNeto = valorEntregado.minus(valorCambios).minus(valorReembolsos);
-  if (saldoNeto.abs().gt(MAXIMO_IMPORTE_COLUMNA)) {
+  if (saldoNeto.abs().gt(MAXIMO_IMPORTE_12_2)) {
     throw crearErrorValorExcedeMaximo("El saldo neto");
+  }
+  // El saldo a cobrar tambien se guarda en `saldo_resultante`, que es decimal(10,2) y admite menos que `saldo_neto`
+  if (saldoNeto.gt(MAXIMO_IMPORTE_10_2)) {
+    throw crearErrorValorExcedeMaximo("El saldo a cobrar");
   }
   return saldoNeto;
 }
@@ -355,7 +388,7 @@ export function calcularMovimientosDeStock(
       throw crearErrorStockInsuficienteDevolucion(idProducto);
     }
     const delta = ingreso.minus(egreso);
-    if (producto.stockFisico.plus(delta).gt(MAXIMO_CANTIDAD_COLUMNA)) {
+    if (producto.stockFisico.plus(delta).gt(MAXIMO_CANTIDAD_10_3)) {
       throw crearErrorValorExcedeMaximo("El stock resultante");
     }
     if (!delta.isZero()) {

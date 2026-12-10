@@ -3705,7 +3705,8 @@ export const openapiDocument = {
               "Body inválido (incluidos `idVentaOriginal` o `motivoCambio` ausentes, productos repetidos en un lado, más de 10 renglones y `pesoDevuelto` sin bolsa abierta), " +
               "o regla de negocio incumplida: entregado inactivo, cantidad con decimales en un producto por unidad, bolsa abierta no admitida, peso mayor al nominal, " +
               "producto ausente en el ticket, lo entregado no cubre los cambios (`ENTREGADO_NO_CUBRE_CAMBIO`), saldo neto distinto de 0 sin medio de pago o con medio inactivo, " +
-              "monto recibido con un medio que no es efectivo o menor al saldo",
+              "monto recibido con un medio que no es efectivo o menor al saldo, o un importe que no entra en su columna " +
+              "(saldo a cobrar mayor a 99999999.99; saldo neto, valor devuelto, monto reembolsado o subtotal entregado mayor a 9999999999.99; stock resultante mayor a 9999999.999)",
             content: { "application/json": { schema: { oneOf: [errorValidacionDevolucion, errorNegocioDevolucion] } } },
           },
           "404": {
