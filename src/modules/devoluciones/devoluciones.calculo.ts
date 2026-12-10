@@ -16,6 +16,7 @@ import {
 } from "../cambios-mercaderia/cambios-mercaderia.service.js";
 import type { IngresoAlStockCalculado, VentaParaReembolso } from "../cambios-mercaderia/cambios-mercaderia.types.js";
 import {
+  crearErrorCantidadRedondeadaACero,
   crearErrorDevolucionVentaAnulada,
   crearErrorDevolucionVentaFiada,
   crearErrorDevolucionVentaPendientePago,
@@ -88,7 +89,7 @@ type EntregadoPreparado = {
  * Aplica todas las reglas de negocio de una devolucion con renglones sin acceder a la base de datos.
  * Es pura a proposito: asi se prueba con datos de ejemplo sin conectarse a Supabase.
  * El orden de las comprobaciones es parte del contrato: 404 (productos, venta); 400 (producto entregado inactivo,
- * cantidades enteras, bolsa abierta y peso); 409 (venta anulada, pendiente de pago o fiada); por cada renglon devuelto, en el
+ * cantidad que redondeada a 3 decimales queda en cero, cantidades enteras, bolsa abierta y peso); 409 (venta anulada, pendiente de pago o fiada); por cada renglon devuelto, en el
  * orden del pedido, 400 (producto ausente del ticket), 409 (cantidad) y 409 (sin monto); 400 (lo entregado no cubre los
  * cambios); el medio de pago (400, 404) y el efectivo (400); 409 (sin caja) y por ultimo 409 (stock insuficiente).
  * Todo valor que no entre en su columna (subtotal, valor devuelto, monto reembolsado, saldo, stock resultante) es un 400
@@ -123,6 +124,10 @@ export function calcularDevolucion(input: RegistrarDevolucionInput, lectura: Lec
       throw crearErrorProductoEntregadoInactivo(producto.nombre);
     }
     const cantidad = redondearACantidad(aDecimal(renglon.cantidadEntregada));
+    // El esquema solo pide "mayor a cero": 1e-10 lo cumple y al redondear a 3 decimales queda en cero
+    if (!cantidad.gt(0)) {
+      throw crearErrorCantidadRedondeadaACero(producto.nombre, "entregada");
+    }
     validarCantidadEntera(producto, cantidad);
     const subtotal = calcularSubtotal(producto.precioVenta, cantidad);
     if (subtotal.gt(MAXIMO_IMPORTE_12_2)) {
@@ -146,6 +151,9 @@ export function calcularDevolucion(input: RegistrarDevolucionInput, lectura: Lec
   const devueltosPreparados: DevueltoPreparado[] = [];
   for (const { renglon, producto } of devueltosEncontrados) {
     const cantidad = redondearACantidad(aDecimal(renglon.cantidadDevuelta));
+    if (!cantidad.gt(0)) {
+      throw crearErrorCantidadRedondeadaACero(producto.nombre, "devuelta");
+    }
     validarCantidadEntera(producto, cantidad);
     // La misma regla de bolsa abierta y de peso que el cambio y el reembolso
     const ingreso = calcularIngresoAlStock(renglon, producto, cantidad);

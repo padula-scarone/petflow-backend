@@ -6,7 +6,7 @@ import type {
   VentaParaReembolso,
 } from "../cambios-mercaderia/cambios-mercaderia.types.js";
 import type { FormatoVenta } from "../inventario/inventario.types.js";
-import type { registrarDevolucionSchema, renglonDevueltoSchema, renglonEntregadoSchema } from "./devoluciones.schemas.js";
+import type { registrarDevolucionSchema, renglonDevueltoSchema } from "./devoluciones.schemas.js";
 
 // --- TIPOS DE ENTRADA ---
 
@@ -15,9 +15,6 @@ export type RegistrarDevolucionCuerpo = z.infer<typeof registrarDevolucionSchema
 
 /** Un producto devuelto del cuerpo validado. */
 export type RenglonDevueltoCuerpo = z.infer<typeof renglonDevueltoSchema>;
-
-/** Un producto entregado del cuerpo validado. */
-export type RenglonEntregadoCuerpo = z.infer<typeof renglonEntregadoSchema>;
 
 /** Entrada completa del alta: el cuerpo del request mas el usuario, que viene del token ya verificado. */
 export type RegistrarDevolucionInput = RegistrarDevolucionCuerpo & {

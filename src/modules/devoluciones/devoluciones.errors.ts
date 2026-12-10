@@ -100,6 +100,22 @@ export function crearErrorSinMontoDevolvible(idVenta: number, idProducto: number
   );
 }
 
+// --- FABRICA: CANTIDADES ---
+
+/**
+ * Crea el error de una cantidad que, redondeada a las 3 decimales que guarda la base, queda en cero (por ejemplo 0.0004):
+ * el esquema solo exige que sea positiva, pero lo que se guardaria es una cantidad nula.
+ * @param nombreProducto Nombre del producto del renglon.
+ * @param descripcion Que cantidad es, ya con su articulo (por ejemplo "devuelta" o "entregada").
+ */
+export function crearErrorCantidadRedondeadaACero(nombreProducto: string, descripcion: string): ErrorNegocioDevolucion {
+  return crearErrorNegocioDevolucion(
+    `La cantidad ${descripcion} del producto ${nombreProducto} debe ser de al menos 0.001: las cantidades se guardan con 3 decimales`,
+    400,
+    "DATOS_INVALIDOS",
+  );
+}
+
 // --- FABRICAS: COBERTURA, MEDIO DE PAGO, CAJA Y STOCK ---
 
 /**

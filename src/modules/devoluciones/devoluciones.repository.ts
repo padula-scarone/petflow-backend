@@ -4,6 +4,7 @@ import { prisma } from "../../shared/prisma.js";
 import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import type { MedioPagoParaCambio, VentaParaReembolso } from "../cambios-mercaderia/cambios-mercaderia.types.js";
 import type { FormatoVenta } from "../inventario/inventario.types.js";
+import { crearErrorNegocio } from "../ventas/ventas.errors.js";
 import type { TipoMedioPago } from "../ventas/ventas.types.js";
 import { crearErrorDevolucionSimultanea, crearErrorStockInsuficienteDevolucion } from "./devoluciones.errors.js";
 import type {
@@ -51,12 +52,13 @@ type FilaDevueltoPrevio = {
   valor: ValorNumerico;
 };
 
-/** Fila de la lectura conjunta del medio de pago y de la caja abierta mas reciente. */
-type FilaMedioYCaja = {
+/** Fila de la lectura conjunta del medio de pago, de la caja abierta mas reciente y del estado del usuario. */
+type FilaMedioCajaYUsuario = {
   id_caja: number | null;
   id_medio_pago: number | null;
   estado: string | null;
   tipo: string | null;
+  estado_usuario: string | null;
 };
 
 // --- LIMITES DE LA TRANSACCION ---
@@ -89,11 +91,13 @@ const CODIGOS_PRISMA_ESPERA_VENCIDA: ReadonlyArray<string> = ["P2028", "P2034"];
  * Usa el nivel de aislamiento predeterminado (READ COMMITTED) a proposito: cada sentencia posterior al bloqueo de la
  * venta ve lo confirmado por quien tenia la fila antes.
  *
- * Cantidad de viajes a la base, fija sin importar cuantos renglones haya (cada uno cuesta unos 250 a 300 ms):
- * 1 BEGIN, 2 bloqueo de la venta, 3 lectura de la venta con sus detalles y pagos, 4 bloqueo y lectura de todos los
- * productos, 5 lo ya devuelto, 6 medio de pago y caja, 7 stock de todos los productos en una sola sentencia,
- * 8 encabezado, 9 renglones devueltos, 10 renglones entregados (si hay), 11 relectura, 12 COMMIT.
- * Dentro del bucle de renglones no hay ninguna consulta.
+ * Sentencias que se piden a la base, fijas sin importar cuantos renglones haya (cada viaje cuesta unos 250 a 300 ms):
+ * 1 bloqueo de la venta, 2 lectura de la venta con sus detalles y pagos, 3 bloqueo y lectura de todos los productos,
+ * 4 lo ya devuelto, 5 medio de pago, caja y estado del usuario, 6 stock de todos los productos en una sola sentencia,
+ * 7 encabezado, 8 renglones devueltos, 9 renglones entregados (si hay), 10 relectura; mas el BEGIN y el COMMIT.
+ * Dentro del bucle de renglones no hay ninguna consulta. ATENCION: es la cuenta de llamadas de este codigo, no de
+ * viajes medidos: las dos lecturas con `findUnique` anidado (2 y 10) las resuelve Prisma con consultas adicionales, una
+ * por relacion, asi que los viajes reales son mas que 12. No se midio.
  *
  * Concurrencia: lo primero es bloquear la fila de la venta y recien despues leerla; despues se bloquean los productos
  * por `idProducto` ascendente (el mismo orden que el cambio y la anulacion de venta). Asi dos documentos sobre el mismo
@@ -105,6 +109,7 @@ const CODIGOS_PRISMA_ESPERA_VENCIDA: ReadonlyArray<string> = ["P2028", "P2034"];
  * @param calcular Calculo de negocio, ejecutado dentro de la transaccion con datos recien leidos y bloqueados.
  * @returns Lo calculado y el documento releido.
  * @throws {ErrorNegocioDevolucion} Las del calculo (400, 404, 409) o la espera vencida (409). Se lanza como objeto puro, no como Error.
+ * @throws {ErrorNegocio} Usuario inexistente (404) o inactivo (400), como en el alta de una venta.
  */
 export async function registrarDevolucionAtomica(
   input: RegistrarDevolucionInput,
@@ -125,15 +130,19 @@ export async function registrarDevolucionAtomica(
       ];
       const productos = await bloquearYLeerProductos(transaccion, idsProductos);
       const devueltoPrevio = await leerDevueltoPrevio(transaccion, input.idVentaOriginal);
-      const medioYCaja = await leerMedioPagoYCaja(transaccion, input.idMedioPago);
+      const medioCajaYUsuario = await leerMedioPagoCajaYUsuario(transaccion, input.idMedioPago, input.idUsuario);
+
+      // --- VENDEDOR ---
+      // Mismo control y mismos errores que el alta de una venta; va antes del calculo, que es donde empiezan las reglas de negocio
+      validarUsuarioActivo(input.idUsuario, medioCajaYUsuario.estadoUsuario);
 
       // --- CALCULO ---
       const calculo = calcular({
         productos,
         venta,
         devueltoPrevio,
-        medioPago: medioYCaja.medioPago,
-        idCaja: medioYCaja.idCaja,
+        medioPago: medioCajaYUsuario.medioPago,
+        idCaja: medioCajaYUsuario.idCaja,
       });
 
       // --- STOCK ---
@@ -189,6 +198,10 @@ async function bloquearVenta(transaccion: ClienteTransaccion, idVenta: number): 
  * Se bloquean en orden ascendente de `id_producto`: dos documentos simultaneos que comparten productos toman las filas
  * en el mismo orden y no se traban entre si (deadlock). Con las filas bloqueadas, el stock leido es el real.
  * Los productos que no existen no aparecen y el calculo responde 404.
+ * Usa `FOR NO KEY UPDATE` y no `FOR UPDATE` porque lo unico que se escribe es `stock_fisico`, que no es clave: asi el
+ * bloqueo sigue frenando a cualquier otra escritura de la fila (incluidos los `FOR UPDATE` de las ventas y los cambios),
+ * pero no frena a los INSERT con clave foranea hacia `productos` (detalles de venta, renglones, ingresos), que toman
+ * `FOR KEY SHARE` sobre el producto y con `FOR UPDATE` quedarian esperando todo el documento.
  */
 async function bloquearYLeerProductos(transaccion: ClienteTransaccion, idsProductos: number[]): Promise<ProductoBloqueado[]> {
   const filas = await transaccion.$queryRaw<FilaProducto[]>(Prisma.sql`
@@ -210,7 +223,7 @@ async function bloquearYLeerProductos(transaccion: ClienteTransaccion, idsProduc
            AND g.id_producto_granel IS NOT NULL
        )
     ORDER BY p.id_producto
-    FOR UPDATE OF p
+    FOR NO KEY UPDATE OF p
   `);
 
   return filas.map((fila) => {
@@ -329,15 +342,19 @@ async function leerDevueltoPrevio(transaccion: ClienteTransaccion, idVenta: numb
 }
 
 /**
- * Lee, en una sola sentencia, el medio de pago pedido (si se pidio) y la caja abierta mas reciente.
+ * Lee, en una sola sentencia, el medio de pago pedido (si se pidio), la caja abierta mas reciente y el estado del
+ * usuario del token. Va todo junto para no sumar un viaje a la base por cada dato.
  * Siempre devuelve una fila: `medioPago` es `null` si no se pidio o no existe (el calculo decide el 404, y solo si el
- * neto no es cero) e `idCaja` es `null` si no hay ninguna caja abierta (el calculo decide el 409).
+ * neto no es cero), `idCaja` es `null` si no hay ninguna caja abierta (el calculo decide el 409) y `estadoUsuario` es
+ * `null` si el usuario no existe (lo decide `validarUsuarioActivo`).
+ * Ni la caja ni el medio de pago se bloquean (deuda conocida): se leen con el estado que tengan en este momento.
  */
-async function leerMedioPagoYCaja(
+async function leerMedioPagoCajaYUsuario(
   transaccion: ClienteTransaccion,
   idMedioPago: number | undefined,
-): Promise<{ medioPago: MedioPagoParaCambio | null; idCaja: number | null }> {
-  const filas = await transaccion.$queryRaw<FilaMedioYCaja[]>(Prisma.sql`
+  idUsuario: number,
+): Promise<{ medioPago: MedioPagoParaCambio | null; idCaja: number | null; estadoUsuario: string | null }> {
+  const filas = await transaccion.$queryRaw<FilaMedioCajaYUsuario[]>(Prisma.sql`
     SELECT (
              SELECT s.id_caja
              FROM public.sesiones_caja s
@@ -345,6 +362,11 @@ async function leerMedioPagoYCaja(
              ORDER BY s.fecha_apertura DESC
              LIMIT 1
            ) AS id_caja,
+           (
+             SELECT u.estado::text
+             FROM public.usuarios u
+             WHERE u.id_usuario = ${idUsuario}
+           ) AS estado_usuario,
            m.id_medio_pago,
            m.estado::text AS estado,
            m.tipo::text AS tipo
@@ -354,9 +376,10 @@ async function leerMedioPagoYCaja(
   const fila = filas[0];
   if (fila === undefined) {
     // Inalcanzable: un SELECT sin FROM real sobre (SELECT 1) siempre devuelve una fila
-    throw new Error("La lectura del medio de pago y de la caja no devolvio ninguna fila");
+    throw new Error("La lectura del medio de pago, de la caja y del usuario no devolvio ninguna fila");
   }
   return {
+    estadoUsuario: fila.estado_usuario,
     idCaja: fila.id_caja === null ? null : Number(fila.id_caja),
     medioPago:
       fila.id_medio_pago === null || fila.tipo === null
@@ -368,6 +391,21 @@ async function leerMedioPagoYCaja(
             tipo: fila.tipo as TipoMedioPago,
           },
   };
+}
+
+/**
+ * Exige que el usuario del token exista y este activo, con los mismos errores y status que el alta de una venta
+ * (`registrarVentaAtomica`): 404 si no existe y 400 si esta inactivo.
+ * @param estadoUsuario Estado leido junto con el medio de pago y la caja; `null` si el usuario no existe.
+ * @throws {ErrorNegocio} 404 o 400, sin `codigo` (igual que en ventas). Se lanza como objeto puro, no como Error.
+ */
+function validarUsuarioActivo(idUsuario: number, estadoUsuario: string | null): void {
+  if (estadoUsuario === null) {
+    throw crearErrorNegocio(`El usuario ${idUsuario} no existe`, 404);
+  }
+  if (estadoUsuario !== "ACTIVO") {
+    throw crearErrorNegocio(`El usuario ${idUsuario} está inactivo`, 400);
+  }
 }
 
 // --- ESCRITURAS ---
@@ -418,6 +456,26 @@ async function guardarDocumento(
   }
   const primerEntregado = calculo.renglonesEntregados[0];
 
+  // Los dos CHECK reales de `cambios_mercaderia` que gobiernan este INSERT (la base los aplica; Prisma no los modela):
+  //
+  //   cambios_mercaderia_tipo_check =
+  //       con_renglones
+  //    OR (forma cambio:     monto_reembolsado IS NULL
+  //                          AND num_nulls(id_producto_entregado, cantidad_entregada, precio_unitario_entregado,
+  //                                        costo_unitario_congelado_entregado) = 0)
+  //    OR (forma reembolso:  monto_reembolsado > 0
+  //                          AND num_nonnulls(id_producto_entregado, cantidad_entregada, precio_unitario_entregado,
+  //                                           costo_unitario_congelado_entregado, monto_recibido, vuelto) = 0
+  //                          AND id_venta_original IS NOT NULL AND id_medio_pago IS NOT NULL
+  //                          AND saldo_resultante = 0)
+  //
+  //   cambios_mercaderia_con_renglones_check =
+  //       NOT con_renglones OR (saldo_neto IS NOT NULL AND saldo_resultante >= 0)
+  //
+  // Con `conRenglones: true` el primero se cumple por su primera alternativa, asi que el espejo de abajo no tiene que
+  // parecerse a ninguna de las dos formas viejas (un MIXTO puede traer entregado y monto reembolsado a la vez, o un
+  // reembolso con neto 0 puede quedar sin medio de pago). Lo que si exige el segundo: `saldo_neto` siempre informado
+  // y `saldo_resultante` no negativo (por eso es el maximo entre el neto y cero).
   const encabezado = await transaccion.cambioMercaderia.create({
     data: {
       idVentaOriginal: input.idVentaOriginal,
