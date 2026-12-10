@@ -24,8 +24,12 @@ type CalcularDevolucion = (lectura: LecturaDevolucion) => DevolucionCalculada;
 /** Cliente de transaccion de Prisma, tal como lo recibe el callback de `$transaction`. */
 type ClienteTransaccion = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
-/** Valor numerico de una columna decimal leida con SQL crudo: Prisma lo entrega como Decimal, `aDecimal` lo convierte. */
-type ValorNumerico = { toString(): string };
+/**
+ * Valor de una columna decimal leida con SQL crudo. La sentencia lo pide con `::text`: llega como el texto exacto que
+ * escribe PostgreSQL (por ejemplo "4500.00") y `aDecimal` lo convierte sin pasar por `number` ni depender del tipo que
+ * el adaptador asigne a los NUMERIC.
+ */
+type ValorNumerico = string;
 
 /** Fila de producto tal como la devuelve el SELECT ... FOR UPDATE (nombres de columna de la base). */
 type FilaProducto = {
@@ -192,10 +196,10 @@ async function bloquearYLeerProductos(transaccion: ClienteTransaccion, idsProduc
            p.nombre,
            p.formato_venta::text AS formato_venta,
            p.estado::text AS estado,
-           p.precio_venta,
-           p.costo_actual,
-           p.peso_unitario,
-           p.stock_fisico,
+           p.precio_venta::text AS precio_venta,
+           p.costo_actual::text AS costo_actual,
+           p.peso_unitario::text AS peso_unitario,
+           p.stock_fisico::text AS stock_fisico,
            p.id_producto_granel
     FROM public.productos p
     WHERE p.id_producto IN (${Prisma.join(idsProductos)})
@@ -299,7 +303,7 @@ async function leerVentaParaDevolucion(
  */
 async function leerDevueltoPrevio(transaccion: ClienteTransaccion, idVenta: number): Promise<DevueltoPrevio[]> {
   const filas = await transaccion.$queryRaw<FilaDevueltoPrevio[]>(Prisma.sql`
-    SELECT r.id_producto, r.cantidad, r.valor_prorrateado AS valor
+    SELECT r.id_producto, r.cantidad::text AS cantidad, r.valor_prorrateado::text AS valor
     FROM public.renglones_devueltos r
     JOIN public.cambios_mercaderia c ON c.id_cambio = r.id_cambio
     WHERE c.id_venta_original = ${idVenta}
@@ -307,11 +311,11 @@ async function leerDevueltoPrevio(transaccion: ClienteTransaccion, idVenta: numb
       AND c.con_renglones
     UNION ALL
     SELECT c.id_producto_devuelto,
-           c.cantidad_devuelta,
-           CASE WHEN c.monto_reembolsado IS NOT NULL
-                THEN c.monto_reembolsado
-                ELSE round(c.cantidad_entregada * c.precio_unitario_entregado, 2) - c.saldo_resultante
-           END
+           c.cantidad_devuelta::text,
+           (CASE WHEN c.monto_reembolsado IS NOT NULL
+                 THEN c.monto_reembolsado
+                 ELSE round(c.cantidad_entregada * c.precio_unitario_entregado, 2) - c.saldo_resultante
+            END)::text
     FROM public.cambios_mercaderia c
     WHERE c.id_venta_original = ${idVenta}
       AND c.estado = 'ACTIVO'
