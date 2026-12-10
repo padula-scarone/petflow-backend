@@ -34,6 +34,8 @@ import {
   ID_DEUDOR_MAXIMO,
   NOMBRE_COMPLETO_LONGITUD_MAXIMA,
 } from "../modules/deudores/deudores.schemas.js";
+import { CODIGOS_ERROR_DEVOLUCION } from "../modules/devoluciones/devoluciones.errors.js";
+import { MAXIMO_RENGLONES_POR_LADO, registrarDevolucionSchema } from "../modules/devoluciones/devoluciones.schemas.js";
 import {
   consultarProductosSchema,
   BUSQUEDA_LONGITUD_MAXIMA,
@@ -1184,6 +1186,237 @@ const errorValidacionReembolso = {
     mensaje: { type: "string", example: "Datos de reembolso inválidos" },
     codigo: { type: "string", enum: ["DATOS_INVALIDOS"], example: "DATOS_INVALIDOS" },
   },
+};
+
+// --- DEVOLUCIÓN CON RENGLONES ---
+
+/** Propiedad `codigo` de los errores de `POST /api/devoluciones`: legible por máquina. */
+const propiedadCodigoErrorDevolucion = {
+  type: "string",
+  enum: [...CODIGOS_ERROR_DEVOLUCION],
+  example: "ENTREGADO_NO_CUBRE_CAMBIO",
+  description:
+    "Caso del rechazo, para que el front no lea el texto del mensaje. Los 404 de producto o medio de pago inexistente salen como " +
+    "`DATOS_INVALIDOS`; el de venta inexistente, como `VENTA_NO_ENCONTRADA`. Los errores 401 y 403 de autenticación no lo traen",
+};
+
+/** Error de negocio (400/404/409) de `POST /api/devoluciones`: el de siempre más `codigo`. */
+const errorNegocioDevolucion = {
+  type: "object",
+  properties: {
+    ...errorNegocio.properties,
+    mensaje: { type: "string", example: "El saldo neto es -4500.00: se requiere un medio de pago para cobrarlo o devolverlo" },
+    codigo: propiedadCodigoErrorDevolucion,
+  },
+  required: ["exito", "mensaje", "codigo"],
+};
+
+/** Error de validación (400) del body de `POST /api/devoluciones`: un elemento por campo con error, más `codigo`. */
+const errorValidacionDevolucion = {
+  ...errorValidacion,
+  properties: {
+    ...errorValidacion.properties,
+    mensaje: { type: "string", example: "Datos de devolución inválidos" },
+    errores: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          campo: { type: "string", example: "renglonesDevueltos.0.motivoCambio" },
+          mensaje: { type: "string" },
+        },
+      },
+    },
+    codigo: { type: "string", enum: ["DATOS_INVALIDOS"], example: "DATOS_INVALIDOS" },
+  },
+};
+
+/** Renglón devuelto de la respuesta del alta de una devolución (ver `RenglonDevueltoRespuesta`). */
+const renglonDevueltoRespuesta = {
+  type: "object",
+  properties: {
+    orden: { type: "integer", example: 1, description: "Posición en el pedido, desde 1" },
+    idProducto: { type: "integer", example: 1 },
+    nombreProducto: { type: "string", example: "Alimento balanceado perro adulto 15 kg", description: "Nombre vigente" },
+    formatoVenta: { type: "string", enum: ["UNIDAD", "GRANEL"] },
+    cantidadDevuelta: { type: "string", example: "1.000", description: "Con bolsa abierta son bolsas enteras. Texto con 3 decimales" },
+    esBolsaAbierta: { type: "boolean", example: false },
+    pesoDevuelto: {
+      type: "string",
+      nullable: true,
+      example: "14.500",
+      description: "Kilos devueltos. Nulo si no es bolsa abierta. Texto con 3 decimales",
+    },
+    resolucion: { type: "string", enum: ["CAMBIO", "REEMBOLSO"] },
+    motivoCambio: {
+      type: "string",
+      nullable: true,
+      example: "El cliente cambia de marca por una alergia de la mascota",
+      description: "Nulo solo en renglones rellenados desde cambios anteriores que no tenían motivo",
+    },
+    precioUnitario: { type: "string", example: "5000.00", description: "Precio unitario del producto en la venta de origen. Texto con 2 decimales" },
+    valorProrrateado: {
+      type: "string",
+      example: "4500.00",
+      description:
+        "Lo pagado que corresponde a este renglón: `pagado × (subtotal del producto ÷ subtotal bruto de la venta) × (unidades devueltas ÷ unidades vendidas)`, " +
+        "un solo redondeo a 2 decimales, y nunca más de lo que queda sin reconocer de la venta. Texto con 2 decimales",
+    },
+    productoStockIngresado: {
+      type: "object",
+      description: "Producto que recibió el stock: el devuelto, o su granel si fue bolsa abierta",
+      properties: {
+        idProducto: { type: "integer", example: 3 },
+        nombreProducto: { type: "string", example: "Alimento balanceado perro adulto a granel", description: "Nombre vigente" },
+        cantidadStockIngresado: {
+          type: "string",
+          nullable: true,
+          example: "14.500",
+          description: "Kilos que ingresaron al granel. Solo con `esBolsaAbierta`; nulo en caso contrario (las unidades ya figuran en `cantidadDevuelta`). Texto con 3 decimales",
+        },
+      },
+      required: ["idProducto", "nombreProducto", "cantidadStockIngresado"],
+    },
+  },
+  required: [
+    "orden",
+    "idProducto",
+    "nombreProducto",
+    "formatoVenta",
+    "cantidadDevuelta",
+    "esBolsaAbierta",
+    "pesoDevuelto",
+    "resolucion",
+    "motivoCambio",
+    "precioUnitario",
+    "valorProrrateado",
+    "productoStockIngresado",
+  ],
+};
+
+/** Renglón entregado de la respuesta del alta de una devolución (ver `RenglonEntregadoRespuesta`). */
+const renglonEntregadoRespuesta = {
+  type: "object",
+  properties: {
+    orden: { type: "integer", example: 1, description: "Posición en el pedido, desde 1" },
+    idProducto: { type: "integer", example: 2 },
+    nombreProducto: { type: "string", example: "Alimento balanceado perro adulto 20 kg", description: "Nombre vigente" },
+    formatoVenta: { type: "string", enum: ["UNIDAD", "GRANEL"] },
+    cantidadEntregada: { type: "string", example: "1.000", description: "Texto con 3 decimales" },
+    precioUnitario: { type: "string", example: "6000.00", description: "Precio de lista vigente al registrar la devolución. Texto con 2 decimales" },
+    subtotal: { type: "string", example: "6000.00", description: "Precio unitario × cantidad, redondeado a centavos. Texto con 2 decimales" },
+  },
+  required: ["orden", "idProducto", "nombreProducto", "formatoVenta", "cantidadEntregada", "precioUnitario", "subtotal"],
+};
+
+/** Respuesta exitosa de `POST /api/devoluciones` (ver `RegistrarDevolucionResponse`). */
+const devolucionRegistrada = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    mensaje: {
+      type: "string",
+      example: "Devolución registrada, stock actualizado y saldo asentado en caja",
+      description:
+        "Con saldo neto 0: \"Devolución registrada y stock actualizado\". Con saldo neto negativo: \"Devolución registrada, stock actualizado y reembolso asentado en caja\"",
+    },
+    fechaHoraServidor: { type: "string", format: "date-time", description: "Hora del servidor al responder (ISO 8601)" },
+    devolucion: {
+      type: "object",
+      description: "El documento completo, releído dentro de la misma transacción del alta",
+      properties: {
+        idCambio: {
+          type: "integer",
+          example: 7,
+          description: "Es el `idCambio` de siempre: la misma id sirve en `GET /api/cambios-mercaderia/{idCambio}`",
+        },
+        fechaHora: { type: "string", format: "date-time", example: "2026-11-13T15:20:00.000Z" },
+        estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
+        tipo: {
+          type: "string",
+          enum: ["CAMBIO", "REEMBOLSO", "MIXTO"],
+          description: "Se deriva de las resoluciones de los renglones devueltos; no se guarda. `MIXTO` tiene al menos un renglón de cada una",
+        },
+        ventaVinculada: {
+          type: "object",
+          nullable: true,
+          properties: {
+            idVenta: { type: "integer", example: 42 },
+            numeroComprobante: {
+              type: "string",
+              nullable: true,
+              example: "CMP-00000042",
+              description: "Nulo solo en datos anteriores al backfill del comprobante",
+            },
+          },
+          required: ["idVenta", "numeroComprobante"],
+        },
+        renglonesDevueltos: { type: "array", items: renglonDevueltoRespuesta },
+        renglonesEntregados: {
+          type: "array",
+          items: renglonEntregadoRespuesta,
+          description: "Vacío en una devolución solo con reembolso",
+        },
+        valorDevuelto: { type: "string", example: "9000.00", description: "Suma de los valores prorrateados de todos los renglones devueltos. Texto con 2 decimales" },
+        valorCambios: { type: "string", example: "4500.00", description: "Suma de los renglones con resolución CAMBIO. Texto con 2 decimales" },
+        valorReembolsos: { type: "string", example: "4500.00", description: "Suma de los renglones con resolución REEMBOLSO: es el dinero que sale. Texto con 2 decimales" },
+        valorEntregado: { type: "string", example: "6000.00", description: "Suma de los subtotales entregados. Texto con 2 decimales" },
+        saldoNeto: {
+          type: "string",
+          example: "-3000.00",
+          description:
+            "Valor entregado menos valor devuelto, con signo. Positivo: el cliente paga la diferencia (ingreso a caja). Negativo: se le devuelve dinero (salida de caja). " +
+            "Cero: sin movimiento. Texto con 2 decimales",
+        },
+        movimientoCaja: {
+          type: "object",
+          description: "El único movimiento de caja del documento. No se modifica el saldo de la caja: el asiento es el documento con su `idCaja` y el saldo neto",
+          properties: {
+            sentido: { type: "string", enum: ["INGRESO", "SALIDA", "SIN_MOVIMIENTO"] },
+            monto: { type: "string", example: "3000.00", description: "Valor absoluto del saldo neto. Texto con 2 decimales" },
+            idCaja: { type: "integer", example: 5, description: "Última caja abierta al registrar" },
+          },
+          required: ["sentido", "monto", "idCaja"],
+        },
+        pago: {
+          type: "object",
+          nullable: true,
+          description: "Con qué medio se cobró o se devolvió el saldo neto. Nulo con saldo neto 0",
+          properties: {
+            idMedioPago: { type: "integer", example: 1 },
+            nombreMedioPago: { type: "string", example: "Efectivo", description: "Nombre vigente" },
+            montoRecibido: {
+              type: "string",
+              nullable: true,
+              example: "5000.00",
+              description: "Solo efectivo con saldo a cobrar y monto informado; nulo en otro caso. Texto con 2 decimales",
+            },
+            vuelto: { type: "string", nullable: true, example: "2000.00", description: "Monto recibido menos saldo, calculado por el servidor. Texto con 2 decimales" },
+          },
+          required: ["idMedioPago", "nombreMedioPago", "montoRecibido", "vuelto"],
+        },
+        vendedor: { ...usuarioCambio, description: "Usuario que cargó la devolución (el del token)" },
+      },
+      required: [
+        "idCambio",
+        "fechaHora",
+        "estado",
+        "tipo",
+        "ventaVinculada",
+        "renglonesDevueltos",
+        "renglonesEntregados",
+        "valorDevuelto",
+        "valorCambios",
+        "valorReembolsos",
+        "valorEntregado",
+        "saldoNeto",
+        "movimientoCaja",
+        "pago",
+        "vendedor",
+      ],
+    },
+  },
+  required: ["exito", "mensaje", "fechaHoraServidor", "devolucion"],
 };
 
 // --- DETALLE DE UN CAMBIO ---
@@ -3406,6 +3639,85 @@ export const openapiDocument = {
               "Venta anulada, pendiente de pago o fiada (`VENTA_NO_VINCULABLE`), cantidad mayor a la disponible (`CANTIDAD_EXCEDE_VENTA`), " +
               "sin monto para devolver (`SIN_MONTO_REEMBOLSABLE`) o sin caja abierta (`SIN_CAJA_ABIERTA`)",
             content: { "application/json": { schema: errorNegocioCambio } },
+          },
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/devoluciones": {
+      post: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Registrar una devolución con renglones (cambios y reembolsos en un mismo documento)",
+        description:
+          "Un solo documento de una venta con varios productos devueltos (`renglonesDevueltos`, cada uno con su `resolucion`: `CAMBIO` o `REEMBOLSO`) " +
+          "y, opcionalmente, varios productos entregados (`renglonesEntregados`). Ingresa el stock de lo devuelto, descuenta el de lo entregado y asienta el saldo neto en la caja, " +
+          "todo en una única transacción. El usuario es el del token: un `idUsuario` en el body se ignora sin error. " +
+          "No viajan los precios, los valores, el saldo, el vuelto ni el producto que recibe el ingreso: los calcula el servidor. " +
+          "Convive con `POST /api/cambios-mercaderia` y `POST /api/cambios-mercaderia/reembolsos`, que no cambian. " +
+          "**Entrada:** `idVentaOriginal` es obligatorio (sin ticket no se sabe cuánto se pagó). " +
+          `\`renglonesDevueltos\` lleva de 1 a ${MAXIMO_RENGLONES_POR_LADO} productos y \`renglonesEntregados\` de 0 a ${MAXIMO_RENGLONES_POR_LADO} (si se omite es una lista vacía); ` +
+          "un mismo producto no puede repetirse dentro de un lado (400), pero sí figurar en ambos. " +
+          "Cada devuelto lleva `idProductoDevuelto`, `cantidadDevuelta`, `resolucion`, `motivoCambio` (obligatorio, de 1 a 200 caracteres tras recortar) y, opcionalmente, `esBolsaAbierta` y `pesoDevuelto`. " +
+          "Las cantidades admiten hasta 3 decimales; un producto por unidad exige cantidad entera. " +
+          "**Bolsa abierta:** funciona como en el cambio: `pesoDevuelto` solo con `esBolsaAbierta` (si no, 400), no puede superar el peso nominal (peso unitario × `cantidadDevuelta`) " +
+          "y sin él se usa el nominal; el granel recibe esos kilos. " +
+          "**Venta:** debe estar `COMPLETADA` y no haber sido fiada (409 `VENTA_NO_VINCULABLE` si está anulada, pendiente de pago o fue fiada). " +
+          "Cada producto devuelto debe figurar en sus detalles (400) y la cantidad no puede superar lo vendido menos lo ya devuelto en cambios, reembolsos y devoluciones activos de ese ticket (409 `CANTIDAD_EXCEDE_VENTA`). Sin plazo para devolver. " +
+          "**Valor de cada devuelto (`valorProrrateado`):** el de un reembolso y también el de un cambio se valúan sobre lo efectivamente pagado: " +
+          "`pagado × (subtotal del producto ÷ subtotal bruto de la venta) × (unidades devueltas ÷ unidades vendidas)`, donde `pagado` incluye el descuento manual y el recargo o descuento del medio. " +
+          "Los renglones se valúan en orden y cada uno no puede superar lo que queda sin reconocer del ticket, así que el total nunca excede lo pagado; " +
+          "si no queda nada, 409 `SIN_MONTO_REEMBOLSABLE`. Ejemplo: dos productos de 5000 pagados 9000, devolver ambos reconoce 4500 + 4500. " +
+          "**Saldo neto:** `valorEntregado − valorDevuelto`, con signo. Positivo es ingreso a la caja; negativo es salida (se devuelve dinero); cero no mueve caja. " +
+          "**Cobertura del cambio:** lo entregado debe cubrir al menos la suma de los renglones `CAMBIO` (un cambio no devuelve dinero); si no, 400 `ENTREGADO_NO_CUBRE_CAMBIO`. " +
+          "Un reembolso sí puede devolver dinero: por eso el neto puede ser negativo. " +
+          "**Medio de pago y efectivo:** con neto distinto de 0 `idMedioPago` es obligatorio (medio activo, sin recargo ni descuento); con neto 0 se ignora junto con `montoRecibido`. " +
+          "`montoRecibido` solo se admite con un medio en efectivo y neto mayor que 0 (con otro medio es 400) y debe ser mayor o igual al neto; el servidor calcula el `vuelto`. Con neto negativo `montoRecibido` se ignora. " +
+          "**Caja:** exige una caja abierta aun con neto 0 (409 `SIN_CAJA_ABIERTA`); el asiento queda en la última caja abierta (`idCaja` + saldo neto con signo + medio) y no se modifica el saldo de la caja. " +
+          "**Stock:** ingresa lo devuelto (kilos del granel con bolsa abierta) y descuenta lo entregado; si el stock de un entregado no alcanza, 409 `STOCK_INSUFICIENTE`. " +
+          "Cuando un mismo producto figura en ambos lados se compensa en un único movimiento. " +
+          "**Simultaneidad:** las operaciones sobre una misma venta se procesan de a una (se bloquea la venta y luego los productos en orden de id). " +
+          "Si otra operación en curso impide tomar los bloqueos a tiempo, 409 `DEVOLUCION_SIMULTANEA`: no se guardó nada y se puede reintentar. " +
+          "**Respuesta:** `devolucion` trae el documento con sus renglones, `tipo` (`CAMBIO`, `REEMBOLSO` o `MIXTO`, derivado), los valores, `saldoNeto`, `movimientoCaja` y `pago`. " +
+          "Su `idCambio` es el de siempre: el documento también aparece en `GET /api/cambios-mercaderia/{idCambio}` y en el historial. " +
+          "**Anulación:** una devolución con renglones no se anula con `POST /api/cambios-mercaderia/{idCambio}/anulacion` (la base lo impide); la anulación llega en otra entrega. " +
+          "**Errores:** todos traen `codigo`, legible por máquina. " +
+          "Orden de evaluación: 400 (formato), 404 (productos devueltos y entregados, venta), 400 (entregado inactivo, cantidades, bolsa abierta y peso), 409 (estado de la venta, fiada), " +
+          "400 (producto ausente en el ticket), 409 (cantidad, monto), 400 (entregado no cubre el cambio), medio de pago y efectivo (400, 404), 409 (sin caja abierta), 409 (stock insuficiente). " +
+          "Ante cualquier fallo no queda nada escrito. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE).",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              // `io: "input"` describe lo que el cliente envía, no el resultado ya transformado
+              schema: z.toJSONSchema(registrarDevolucionSchema, { io: "input", target: "draft-7" }),
+            },
+          },
+        },
+        responses: {
+          "201": {
+            description: "Devolución registrada",
+            content: { "application/json": { schema: devolucionRegistrada } },
+          },
+          "400": {
+            description:
+              "Body inválido (incluidos `idVentaOriginal` o `motivoCambio` ausentes, productos repetidos en un lado, más de 10 renglones y `pesoDevuelto` sin bolsa abierta), " +
+              "o regla de negocio incumplida: entregado inactivo, cantidad con decimales en un producto por unidad, bolsa abierta no admitida, peso mayor al nominal, " +
+              "producto ausente en el ticket, lo entregado no cubre los cambios (`ENTREGADO_NO_CUBRE_CAMBIO`), saldo neto distinto de 0 sin medio de pago o con medio inactivo, " +
+              "monto recibido con un medio que no es efectivo o menor al saldo",
+            content: { "application/json": { schema: { oneOf: [errorValidacionDevolucion, errorNegocioDevolucion] } } },
+          },
+          "404": {
+            description: "Producto o medio de pago inexistente (`DATOS_INVALIDOS`), o venta inexistente (`VENTA_NO_ENCONTRADA`)",
+            content: { "application/json": { schema: errorNegocioDevolucion } },
+          },
+          "409": {
+            description:
+              "Venta anulada, pendiente de pago o fiada (`VENTA_NO_VINCULABLE`), cantidad mayor a la disponible (`CANTIDAD_EXCEDE_VENTA`), " +
+              "sin monto para devolver (`SIN_MONTO_REEMBOLSABLE`), sin caja abierta (`SIN_CAJA_ABIERTA`), stock insuficiente de un producto entregado (`STOCK_INSUFICIENTE`) " +
+              "u otras operaciones en curso sobre la misma venta o productos (`DEVOLUCION_SIMULTANEA`)",
+            content: { "application/json": { schema: errorNegocioDevolucion } },
           },
           ...respuestasProteccion,
         },
