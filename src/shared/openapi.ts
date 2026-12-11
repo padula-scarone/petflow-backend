@@ -1460,7 +1460,7 @@ const historialDevolucionesConsultado = {
           saldoNeto: propiedadSaldoNeto,
           sentidoSaldoNeto: propiedadSentidoSaldoNeto,
           medioPago: referenciaMedioPago,
-          usuario: { ...referenciaUsuario, description: "Quien registró el documento (el vendedor)" },
+          vendedor: { ...referenciaUsuario, description: "Quien registró el documento. El mismo campo que en el detalle y en el alta" },
         },
         required: [
           "idCambio",
@@ -1476,7 +1476,7 @@ const historialDevolucionesConsultado = {
           "saldoNeto",
           "sentidoSaldoNeto",
           "medioPago",
-          "usuario",
+          "vendedor",
         ],
       },
     },
