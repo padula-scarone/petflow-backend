@@ -35,7 +35,12 @@ import {
   NOMBRE_COMPLETO_LONGITUD_MAXIMA,
 } from "../modules/deudores/deudores.schemas.js";
 import { CODIGOS_ERROR_DEVOLUCION } from "../modules/devoluciones/devoluciones.errors.js";
-import { MAXIMO_RENGLONES_POR_LADO, registrarDevolucionSchema } from "../modules/devoluciones/devoluciones.schemas.js";
+import {
+  consultarDevolucionSchema,
+  consultarHistorialDevolucionesSchema,
+  MAXIMO_RENGLONES_POR_LADO,
+  registrarDevolucionSchema,
+} from "../modules/devoluciones/devoluciones.schemas.js";
 import {
   consultarProductosSchema,
   BUSQUEDA_LONGITUD_MAXIMA,
@@ -648,12 +653,29 @@ const ventaConsultada = {
                 type: "string",
                 example: "1.000",
                 description:
-                  "Lo ya devuelto de este producto en cambios ACTIVOS vinculados a la venta, texto con 3 decimales (\"0.000\" si nada). " +
+                  "Lo ya devuelto de este producto en documentos ACTIVOS vinculados a la venta (cambios, reembolsos y devoluciones con renglones), texto con 3 decimales (\"0.000\" si nada). " +
+                  "Cuenta todos los renglones de una devolución con renglones, no solo el primero. Los documentos ANULADOS no cuentan. Con bolsa abierta cuenta bolsas, no kilos. " +
                   "Es el total del producto: si figura en más de una línea (datos antiguos), todas llevan el mismo valor. " +
-                  "Mismo criterio que el tope de cantidad del alta de cambios",
+                  "Es la misma cuenta con la que `POST /api/devoluciones` calcula lo ya devuelto",
+              },
+              cantidadDevolvible: {
+                type: "string",
+                example: "1.500",
+                description:
+                  "Lo que todavía se puede devolver de este producto: lo vendido (suma de sus líneas) menos `cantidadYaDevuelta`, nunca negativo. Texto con 3 decimales. " +
+                  "No mira el estado de la venta: una venta ANULADA, pendiente de pago o fiada no admite devoluciones aunque tenga cantidad devolvible (se decide con `venta.estado`)",
               },
             },
-            required: ["idProducto", "nombreProducto", "formatoVenta", "cantidad", "precioUnitario", "subtotal", "cantidadYaDevuelta"],
+            required: [
+              "idProducto",
+              "nombreProducto",
+              "formatoVenta",
+              "cantidad",
+              "precioUnitario",
+              "subtotal",
+              "cantidadYaDevuelta",
+              "cantidadDevolvible",
+            ],
           },
         },
         pagos: {
@@ -1307,6 +1329,252 @@ const renglonEntregadoRespuesta = {
     subtotal: { type: "string", example: "6000.00", description: "Precio unitario × cantidad, redondeado a centavos. Texto con 2 decimales" },
   },
   required: ["orden", "idProducto", "nombreProducto", "formatoVenta", "cantidadEntregada", "precioUnitario", "subtotal"],
+};
+
+// --- HISTORIAL Y DETALLE DE DEVOLUCIONES (#75) ---
+
+/** Descripción de cada parámetro del historial de devoluciones (los rangos salen de las mismas constantes del esquema). */
+const descripcionesParametrosHistorialDevoluciones: Record<string, string> = {
+  pagina: `Número de página, entero entre 1 y ${PAGINA_MAXIMA}. Por defecto 1.`,
+  cantidadPorPagina: `Filas por página, entero entre 1 y ${CANTIDAD_POR_PAGINA_MAXIMA}. Por defecto ${CANTIDAD_POR_PAGINA_PREDETERMINADA}.`,
+  fechaDesde:
+    "Día inicial inclusivo (AAAA-MM-DD), interpretado en hora de Argentina (UTC-3): desde las 00:00 de ese día.",
+  fechaHasta:
+    "Día final inclusivo (AAAA-MM-DD), interpretado en hora de Argentina (UTC-3): hasta las 23:59:59 de ese día. No puede ser anterior a fechaDesde.",
+  idVenta: `Entero positivo (máximo ${ID_VENTA_MAXIMO}). Solo las devoluciones de esa venta original.`,
+  estado: "Solo documentos en este estado. Sin este filtro se devuelven todos, incluidos los anulados.",
+  tipo:
+    "`CAMBIO`: todos los renglones devueltos son cambio. `REEMBOLSO`: todos son reembolso. `MIXTO`: hay de las dos resoluciones. " +
+    "Se deduce de los renglones, no de las columnas heredadas del encabezado.",
+};
+
+// Los parámetros se derivan del esquema Zod real (io "input" = lo que envía el cliente), así no se desactualizan
+const esquemaConsultaHistorialDevoluciones = z.toJSONSchema(consultarHistorialDevolucionesSchema, { io: "input", target: "draft-7" });
+const parametrosHistorialDevoluciones = Object.entries(esquemaConsultaHistorialDevoluciones.properties ?? {}).map(([nombre, esquema]) => ({
+  name: nombre,
+  in: "query",
+  required: false,
+  description: descripcionesParametrosHistorialDevoluciones[nombre],
+  schema: esquema,
+}));
+
+// El parámetro de ruta también sale del esquema Zod real
+const esquemaConsultaDevolucion = z.toJSONSchema(consultarDevolucionSchema, { io: "input", target: "draft-7" });
+const parametroIdCambioDevolucion = {
+  name: "idCambio",
+  in: "path",
+  required: true,
+  description: `Id del documento: entero positivo (máximo ${ID_CAMBIO_MAXIMO}); es el \`idCambio\` que devuelve el historial de devoluciones y el alta.`,
+  schema: (esquemaConsultaDevolucion.properties ?? {}).idCambio,
+};
+
+/** Error de validación (400) de los lectores de devoluciones: un elemento por parámetro con error, más `codigo`. */
+const errorValidacionConsultaDevolucion = {
+  ...errorValidacion,
+  properties: {
+    ...errorValidacion.properties,
+    mensaje: { type: "string", example: "Parámetros de consulta inválidos" },
+    errores: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          campo: { type: "string", example: "fechaDesde" },
+          mensaje: { type: "string", example: "fechaDesde no puede ser posterior a fechaHasta" },
+        },
+      },
+    },
+    codigo: { type: "string", enum: ["DATOS_INVALIDOS"], example: "DATOS_INVALIDOS" },
+  },
+};
+
+/** Sentido del saldo neto: el mismo vocabulario que `movimientoCaja.sentido` del alta. */
+const propiedadSentidoSaldoNeto = {
+  type: "string",
+  enum: ["INGRESO", "SALIDA", "SIN_MOVIMIENTO"],
+  example: "INGRESO",
+  description:
+    "Hacia donde va el dinero: `INGRESO` (saldo neto positivo, el cliente paga), `SALIDA` (negativo, sale de la caja) o `SIN_MOVIMIENTO` (cero). " +
+    "Sale SIEMPRE de `saldoNeto`, nunca de `monto_reembolsado` ni de `saldo_resultante`: un reembolso con neto 0 conserva el monto reembolsado en el encabezado pero no mueve la caja",
+};
+
+/** Tipo derivado del documento, con el caso sin renglones. */
+const propiedadTipoDevolucionConsultada = {
+  type: "string",
+  nullable: true,
+  enum: ["CAMBIO", "REEMBOLSO", "MIXTO"],
+  description:
+    "Se deriva de las resoluciones de los renglones devueltos; no se guarda. `MIXTO` tiene de las dos. " +
+    "Nulo si el documento todavía no tiene renglones (creado por la ruta vieja de cambios y sin relleno): es la señal de que hay que correr el relleno",
+};
+
+const propiedadSaldoNeto = {
+  type: "string",
+  example: "1500.00",
+  description:
+    "Entregado − devuelto, con signo. Texto con 2 decimales. En un documento anterior a las devoluciones con renglones se deriva de sus columnas: " +
+    "un cambio es un ingreso de su saldo y un reembolso es una salida de su monto reembolsado",
+};
+
+const referenciaMedioPago = {
+  type: "object",
+  nullable: true,
+  description: "Medio con el que se cobró o se devolvió el neto; nulo si el neto es 0. Nombre vigente",
+  properties: {
+    idMedioPago: { type: "integer", example: 1 },
+    nombre: { type: "string", example: "Efectivo" },
+  },
+  required: ["idMedioPago", "nombre"],
+};
+
+const referenciaUsuario = {
+  type: "object",
+  properties: {
+    idUsuario: { type: "integer", example: 3 },
+    nombre: { type: "string", example: "Vendedor Demo", description: "Nombre vigente" },
+  },
+  required: ["idUsuario", "nombre"],
+};
+
+/** Respuesta exitosa de `GET /api/devoluciones` (ver `ConsultarHistorialDevolucionesResponse`). */
+const historialDevolucionesConsultado = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    fechaHoraServidor: { type: "string", format: "date-time", description: "Hora del servidor al responder (ISO 8601)" },
+    devoluciones: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          idCambio: { type: "integer", example: 90, description: "Es el `idCambio` de siempre: sirve en `GET /api/devoluciones/{idCambio}`" },
+          fechaHora: { type: "string", format: "date-time", example: "2026-12-09T14:03:11.123Z" },
+          estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
+          idVentaOriginal: { type: "integer", nullable: true, example: 205, description: "Nulo solo en cambios anteriores sin ticket vinculado" },
+          numeroComprobanteVentaOriginal: { type: "string", nullable: true, example: "CMP-00000205" },
+          tipo: propiedadTipoDevolucionConsultada,
+          cantidadRenglonesDevueltos: { type: "integer", example: 2 },
+          cantidadRenglonesEntregados: { type: "integer", example: 1 },
+          valorDevueltoTotal: { type: "string", example: "9000.00", description: "Suma del valor prorrateado de los renglones devueltos. Texto con 2 decimales" },
+          valorEntregadoTotal: { type: "string", example: "10500.00", description: "Suma de los subtotales de los renglones entregados. Texto con 2 decimales" },
+          saldoNeto: propiedadSaldoNeto,
+          sentidoSaldoNeto: propiedadSentidoSaldoNeto,
+          medioPago: referenciaMedioPago,
+          usuario: { ...referenciaUsuario, description: "Quien registró el documento (el vendedor)" },
+        },
+        required: [
+          "idCambio",
+          "fechaHora",
+          "estado",
+          "idVentaOriginal",
+          "numeroComprobanteVentaOriginal",
+          "tipo",
+          "cantidadRenglonesDevueltos",
+          "cantidadRenglonesEntregados",
+          "valorDevueltoTotal",
+          "valorEntregadoTotal",
+          "saldoNeto",
+          "sentidoSaldoNeto",
+          "medioPago",
+          "usuario",
+        ],
+      },
+    },
+    paginacion: {
+      type: "object",
+      properties: {
+        pagina: { type: "integer", example: 1 },
+        cantidadPorPagina: { type: "integer", example: 20 },
+        totalRegistros: { type: "integer", example: 23 },
+        totalPaginas: { type: "integer", example: 2 },
+      },
+      required: ["pagina", "cantidadPorPagina", "totalRegistros", "totalPaginas"],
+    },
+  },
+  required: ["exito", "fechaHoraServidor", "devoluciones", "paginacion"],
+};
+
+/** Respuesta exitosa de `GET /api/devoluciones/{idCambio}` (ver `ConsultarDevolucionResponse`). */
+const devolucionConsultada = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    fechaHoraServidor: { type: "string", format: "date-time", description: "Hora del servidor al responder (ISO 8601)" },
+    devolucion: {
+      type: "object",
+      properties: {
+        idCambio: { type: "integer", example: 90 },
+        fechaHora: { type: "string", format: "date-time", example: "2026-12-09T14:03:11.123Z" },
+        estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
+        tipo: propiedadTipoDevolucionConsultada,
+        ventaOriginal: {
+          type: "object",
+          nullable: true,
+          properties: {
+            idVenta: { type: "integer", example: 205 },
+            numeroComprobante: { type: "string", nullable: true, example: "CMP-00000205" },
+          },
+          required: ["idVenta", "numeroComprobante"],
+        },
+        valorDevueltoTotal: { type: "string", example: "9000.00", description: "Suma del valor prorrateado de los renglones devueltos. Texto con 2 decimales" },
+        valorEntregadoTotal: { type: "string", example: "10500.00", description: "Suma de los subtotales de los renglones entregados. Texto con 2 decimales" },
+        saldoNeto: propiedadSaldoNeto,
+        sentidoSaldoNeto: propiedadSentidoSaldoNeto,
+        medioPago: referenciaMedioPago,
+        montoRecibido: { type: "string", nullable: true, example: "2000.00", description: "Solo con efectivo y neto positivo si el cliente informó lo recibido. Texto con 2 decimales" },
+        vuelto: { type: "string", nullable: true, example: "500.00", description: "Texto con 2 decimales" },
+        idCaja: { type: "integer", example: 12, description: "Caja en la que quedó asentado el documento" },
+        vendedor: { ...referenciaUsuario, description: "Quien registró el documento" },
+        anulacion: {
+          type: "object",
+          nullable: true,
+          description: "Nula mientras el documento no esté anulado o si se anuló antes de registrarse la auditoría",
+          properties: {
+            fechaHora: { type: "string", format: "date-time" },
+            usuario: referenciaUsuario,
+            motivo: { type: "string", example: "Error de carga" },
+          },
+          required: ["fechaHora", "usuario", "motivo"],
+        },
+        renglonesDevueltos: { type: "array", items: renglonDevueltoRespuesta, description: "Por `orden`. Sin costos" },
+        renglonesEntregados: { type: "array", items: renglonEntregadoRespuesta, description: "Por `orden`. Sin costos" },
+      },
+      required: [
+        "idCambio",
+        "fechaHora",
+        "estado",
+        "tipo",
+        "ventaOriginal",
+        "valorDevueltoTotal",
+        "valorEntregadoTotal",
+        "saldoNeto",
+        "sentidoSaldoNeto",
+        "medioPago",
+        "montoRecibido",
+        "vuelto",
+        "idCaja",
+        "vendedor",
+        "anulacion",
+        "renglonesDevueltos",
+        "renglonesEntregados",
+      ],
+    },
+  },
+  required: ["exito", "fechaHoraServidor", "devolucion"],
+};
+
+/** Respuesta 409 de `GET /api/cambios-mercaderia/{idCambio}` cuando el documento es una devolución con renglones. */
+const cambioConRenglones = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: false },
+    mensaje: {
+      type: "string",
+      example: "El cambio 90 es una devolución con renglones: consultalo en GET /api/devoluciones/90",
+    },
+    codigo: { type: "string", enum: ["DEVOLUCION_CON_RENGLONES"], example: "DEVOLUCION_CON_RENGLONES" },
+  },
+  required: ["exito", "mensaje", "codigo"],
 };
 
 /** Respuesta exitosa de `POST /api/devoluciones` (ver `RegistrarDevolucionResponse`). */
@@ -3301,7 +3569,8 @@ export const openapiDocument = {
           "Devuelve `destinatarioEnvio`, nulo con retiro y, a veces, en las ventas anteriores a que se exigiera (el historial tampoco lo trae). " +
           "Devuelve `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos con retiro y en las ventas anteriores; las horas también si no se indicaron (el historial no los trae). " +
           "Devuelve `anulacion` (fecha, motivo y usuario que anuló), nula si la venta no está ANULADA o se anuló antes de que se registrara la auditoría. " +
-          "Devuelve `fechaHoraServidor` en la raíz, `venta.fechaHoraLimiteModificacion` (nula si está ANULADA) y, por ítem, `cantidadYaDevuelta`. " +
+          "Devuelve `fechaHoraServidor` en la raíz, `venta.fechaHoraLimiteModificacion` (nula si está ANULADA) y, por ítem, `cantidadYaDevuelta` y `cantidadDevolvible` (vendida menos ya devuelta, sin pasar de 0). " +
+          "`cantidadYaDevuelta` suma los documentos ACTIVOS de la venta, incluidas las devoluciones con renglones (todos sus renglones). " +
           "Solo lectura: no modifica stock, caja ni estado. Cualquier rol autorizado ve cualquier venta " +
           "(VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
         parameters: [parametroIdVenta],
@@ -3498,6 +3767,8 @@ export const openapiDocument = {
         description:
           "Alimenta la grilla del historial de cambios. Orden fijo: fecha descendente con desempate por id descendente. " +
           "Incluye los reembolsos (`tipo` `REEMBOLSO`), con los datos del producto entregado en nulo. " +
+          "**No incluye las devoluciones con renglones** (las que crea `POST /api/devoluciones`): se consultan en `GET /api/devoluciones`; " +
+          "la paginación y los totales no las cuentan. " +
           "Los filtros son opcionales y se combinan con AND. Una página fuera de rango devuelve 200 con lista vacía. " +
           "Los nombres de producto y de medio de pago son los vigentes. No incluye precios unitarios ni costos. " +
           "`fechaHoraLimiteModificacion` es la fecha del cambio más la ventana de anulación (15 minutos) y es nulo en los anulados; " +
@@ -3645,6 +3916,33 @@ export const openapiDocument = {
       },
     },
     "/api/devoluciones": {
+      get: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Consultar el historial de devoluciones con renglones (paginado, con filtros)",
+        description:
+          "Alimenta la grilla del historial de devoluciones. Orden fijo: fecha descendente con desempate por id descendente. " +
+          "Incluye TODOS los documentos: los de `POST /api/devoluciones` y los de cambios y reembolsos anteriores (estos últimos a través de los renglones que rellenó la migración). " +
+          "Cada fila trae el `tipo` (`CAMBIO`, `REEMBOLSO` o `MIXTO`, derivado de las resoluciones de los renglones devueltos), la cantidad de renglones de cada lado, " +
+          "`valorDevueltoTotal` y `valorEntregadoTotal` (sumas hechas en la base), `saldoNeto` (entregado − devuelto, con signo) y `sentidoSaldoNeto` (`INGRESO`, `SALIDA` o `SIN_MOVIMIENTO`), " +
+          "que sale siempre del saldo neto: un reembolso con neto 0 es `SIN_MOVIMIENTO`, sin medio de pago. " +
+          "Los documentos anteriores no guardan el saldo neto: se deriva de sus columnas (un cambio es un ingreso de su saldo y un reembolso, una salida de su monto reembolsado). " +
+          "Los filtros son opcionales y se combinan con AND; un parámetro vacío (por ejemplo `estado=`) es 400. Una página fuera de rango devuelve 200 con lista vacía. " +
+          "Los nombres de medio de pago y de usuario son los vigentes. No incluye costos. Solo lectura, en una transacción de lectura consistente: 2 sentencias por pedido (la página con sus agregados y el total), sin una consulta por documento. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
+        parameters: parametrosHistorialDevoluciones,
+        responses: {
+          "200": {
+            description: "Página del historial de devoluciones con sus metadatos de paginación",
+            content: { "application/json": { schema: historialDevolucionesConsultado } },
+          },
+          "400": {
+            description: "Parámetros de consulta inválidos (formato, rango, valor fuera del enum, fecha inexistente, rango de fechas invertido o parámetro vacío): `codigo` `DATOS_INVALIDOS`",
+            content: { "application/json": { schema: errorValidacionConsultaDevolucion } },
+          },
+          ...respuestasProteccion,
+        },
+      },
       post: {
         tags: ["Ventas"],
         security: [{ bearerAuth: [] }],
@@ -3739,6 +4037,7 @@ export const openapiDocument = {
           "(fecha, usuario y motivo; nula mientras el cambio no esté anulado). `motivoCambio` es nulo en los cambios anteriores a que se registrara, y también lo son `montoRecibido` y `vuelto`. " +
           "En un cambio, el crédito del devuelto sale de restar el saldo al valor de lo entregado, así que es exacto aunque el peso del producto cambie después. " +
           "Los nombres son los vigentes. `fechaHoraLimiteModificacion` es la fecha del cambio más 15 minutos (nula si está ANULADO) y la raíz trae `fechaHoraServidor` para evaluarla con la hora del servidor. " +
+          "Si el documento es una devolución con renglones (creada por `POST /api/devoluciones`) responde 409 `DEVOLUCION_CON_RENGLONES`: se consulta en `GET /api/devoluciones/{idCambio}`. " +
           "Las lecturas salen de la misma foto de la base. Solo lectura: no modifica stock, caja ni estado. " +
           "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
         parameters: [parametroIdCambio],
@@ -3753,6 +4052,39 @@ export const openapiDocument = {
           },
           "404": {
             description: "El cambio no existe (`CAMBIO_NO_ENCONTRADO`)",
+            content: { "application/json": { schema: cambioInexistente } },
+          },
+          "409": {
+            description: "El documento es una devolución con renglones (`DEVOLUCION_CON_RENGLONES`): consultarlo en `GET /api/devoluciones/{idCambio}`",
+            content: { "application/json": { schema: cambioConRenglones } },
+          },
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/devoluciones/{idCambio}": {
+      get: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Consultar una devolución con sus renglones (detalle)",
+        description:
+          "Detalle de un documento de devolución, en cualquier estado: encabezado (fecha, estado, tipo, venta original con su comprobante, `saldoNeto` y `sentidoSaldoNeto`, medio de pago, `montoRecibido`, `vuelto`, caja, vendedor y, si está anulado, la auditoría de anulación), " +
+          "`renglonesDevueltos` (producto, cantidad, bolsa abierta y peso, resolución, motivo, valor prorrateado y el producto y la cantidad que recibieron el stock) y `renglonesEntregados` (producto, cantidad, precio unitario y subtotal), cada lado por `orden`. " +
+          "Sirve igual para los documentos nuevos y para los de cambios y reembolsos anteriores, que se leen por los renglones que rellenó la migración (`motivoCambio` puede ser nulo en estos últimos). " +
+          "No devuelve costos: el costo congelado no sale de la base. Los nombres son los vigentes. Solo lectura: una sola sentencia, sin bloqueos. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
+        parameters: [parametroIdCambioDevolucion],
+        responses: {
+          "200": {
+            description: "Detalle de la devolución",
+            content: { "application/json": { schema: devolucionConsultada } },
+          },
+          "400": {
+            description: "`idCambio` inválido (no es un entero positivo): `codigo` `DATOS_INVALIDOS`",
+            content: { "application/json": { schema: errorValidacionConsultaDevolucion } },
+          },
+          "404": {
+            description: "El documento no existe (`CAMBIO_NO_ENCONTRADO`)",
             content: { "application/json": { schema: cambioInexistente } },
           },
           ...respuestasProteccion,
