@@ -9,11 +9,16 @@ import type { TipoMedioPago } from "../ventas/ventas.types.js";
 import { crearErrorDevolucionSimultanea, crearErrorStockInsuficienteDevolucion } from "./devoluciones.errors.js";
 import type {
   DevolucionCalculada,
+  DevolucionConsultadaLeida,
   DevolucionDetalleLeida,
   DevueltoPrevio,
+  EstadoDevolucion,
+  FiltroHistorialDevoluciones,
   LecturaDevolucion,
+  PaginaHistorialDevoluciones,
   ProductoBloqueado,
   RegistrarDevolucionInput,
+  ResolucionDevolucion,
   ResultadoAltaDevolucion,
 } from "./devoluciones.types.js";
 
@@ -315,7 +320,24 @@ async function leerVentaParaDevolucion(
  * Un documento ANULADO no cuenta: al anularse vuelve a quedar disponible lo que habia devuelto.
  */
 async function leerDevueltoPrevio(transaccion: ClienteTransaccion, idVenta: number): Promise<DevueltoPrevio[]> {
-  const filas = await transaccion.$queryRaw<FilaDevueltoPrevio[]>(Prisma.sql`
+  const filas = await transaccion.$queryRaw<FilaDevueltoPrevio[]>(construirSqlDevueltoPrevio(idVenta));
+  return filas.map((fila) => ({
+    idProducto: Number(fila.id_producto),
+    cantidad: aDecimal(fila.cantidad),
+    valor: aDecimal(fila.valor),
+  }));
+}
+
+/**
+ * Arma la sentencia de lo ya devuelto de una venta por documentos ACTIVOS: una fila por renglon (documentos nuevos) o por
+ * cambio anterior (filas del modelo anterior), con `id_producto`, `cantidad` y `valor` como texto exacto.
+ * Es la unica definicion de ese criterio: la usan el alta de devoluciones (`leerDevueltoPrevio`) y el detalle de una venta
+ * (`cantidadYaDevuelta` y `cantidadDevolvible`), para que no diverjan. Devuelve la sentencia sin ejecutarla: cada
+ * llamador la corre con su propio cliente (transaccion del alta o lote de solo lectura). No lleva clausulas de bloqueo.
+ * @param idVenta Id de la venta de origen.
+ */
+export function construirSqlDevueltoPrevio(idVenta: number): Prisma.Sql {
+  return Prisma.sql`
     SELECT r.id_producto, r.cantidad::text AS cantidad, r.valor_prorrateado::text AS valor
     FROM public.renglones_devueltos r
     JOIN public.cambios_mercaderia c ON c.id_cambio = r.id_cambio
@@ -333,12 +355,22 @@ async function leerDevueltoPrevio(transaccion: ClienteTransaccion, idVenta: numb
     WHERE c.id_venta_original = ${idVenta}
       AND c.estado = 'ACTIVO'
       AND NOT c.con_renglones
-  `);
-  return filas.map((fila) => ({
-    idProducto: Number(fila.id_producto),
-    cantidad: aDecimal(fila.cantidad),
-    valor: aDecimal(fila.valor),
-  }));
+  `;
+}
+
+/**
+ * Arma la sentencia de lo ya devuelto de cada producto de una venta: la cantidad sumada por `id_producto` (en SQL, con
+ * NUMERIC, como texto), con exactamente el criterio de `construirSqlDevueltoPrevio`. La usa el detalle de una venta, que
+ * la corre dentro de su lote de solo lectura. Se cuentan las cantidades del renglon o del cambio (con bolsa abierta,
+ * bolsas enteras del producto devuelto), igual que el tope del alta: nunca los kilos del granel.
+ * @param idVenta Id de la venta.
+ */
+export function construirSqlCantidadYaDevueltaPorProducto(idVenta: number): Prisma.Sql {
+  return Prisma.sql`
+    SELECT previo.id_producto, SUM(previo.cantidad::numeric)::text AS cantidad
+    FROM (${construirSqlDevueltoPrevio(idVenta)}) AS previo
+    GROUP BY previo.id_producto
+  `;
 }
 
 /**
@@ -637,5 +669,405 @@ async function leerDetalleDevolucion(
     montoRecibido: documento.montoRecibido === null ? null : aDecimal(documento.montoRecibido),
     vuelto: documento.vuelto === null ? null : aDecimal(documento.vuelto),
     vendedor: documento.usuario,
+  };
+}
+
+// --- CONSULTAS DE LECTURA: FRAGMENTOS COMUNES ---
+// Valen para el historial y el detalle. Solo lectura: ninguna sentencia de esta seccion lleva clausulas de bloqueo.
+
+/** Formato del instante en UTC con la misma forma que `Date.toISOString()`. La `Z` fija solo es correcta si la columna es `timestamptz`. */
+const FORMATO_INSTANTE_UTC = Prisma.raw(`'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'`);
+
+/**
+ * Saldo neto de un documento, con signo, como texto. Un documento nuevo trae `saldo_neto`; uno anterior (modelo viejo,
+ * sin relleno retroactivo) lo deriva de sus columnas: un cambio es un ingreso de `saldo_resultante` y un reembolso es una
+ * salida de `monto_reembolsado`. La direccion del dinero sale SIEMPRE de este valor y no de `monto_reembolsado` a secas:
+ * un reembolso nuevo con neto cero conserva `monto_reembolsado`, pero no tiene medio de pago ni movimiento de caja.
+ * @param alias Alias de `cambios_mercaderia` en la sentencia que lo usa.
+ */
+function construirSqlSaldoNeto(alias: string): Prisma.Sql {
+  const columna = (nombre: string) => Prisma.raw(`${alias}.${nombre}`);
+  return Prisma.sql`COALESCE(${columna("saldo_neto")},
+        CASE WHEN ${columna("monto_reembolsado")} IS NOT NULL THEN -${columna("monto_reembolsado")} ELSE ${columna("saldo_resultante")} END
+      )::text`;
+}
+
+// --- CONSULTA DE HISTORIAL ---
+
+/** Fila de la pagina del historial tal como la devuelve la sentencia (nombres de columna de la base; los NUMERIC van como texto). */
+type FilaSqlHistorialDevolucion = {
+  id_cambio: number;
+  fecha_hora_texto: string;
+  estado: string;
+  id_venta_original: number | null;
+  numero_comprobante: string | null;
+  id_medio_pago: number | null;
+  nombre_medio_pago: string | null;
+  id_usuario: number;
+  nombre_usuario: string;
+  saldo_neto_texto: ValorNumerico;
+  cantidad_renglones_devueltos: number;
+  valor_devuelto_texto: ValorNumerico;
+  hay_renglon_cambio: boolean;
+  hay_renglon_reembolso: boolean;
+  cantidad_renglones_entregados: number;
+  valor_entregado_texto: ValorNumerico;
+};
+
+/**
+ * Traduce el filtro del historial a un `WHERE` de SQL (vacio si no hay filtros). Cada filtro presente suma una condicion
+ * y todas se combinan con AND. Los valores van como parametros; lo unico que se escribe literal son constantes del codigo.
+ * El tipo no es una columna: se deduce de las resoluciones de los renglones devueltos con `EXISTS`, sin agrupar.
+ */
+function construirCondicionHistorial(filtro: FiltroHistorialDevoluciones): Prisma.Sql {
+  const condiciones: Prisma.Sql[] = [];
+  const existeResolucion = (resolucion: ResolucionDevolucion) =>
+    Prisma.sql`EXISTS (SELECT 1 FROM public.renglones_devueltos r WHERE r.id_cambio = c.id_cambio AND r.resolucion = ${Prisma.raw(`'${resolucion}'`)})`;
+
+  if (filtro.fechaDesdeInclusiva !== undefined) {
+    condiciones.push(Prisma.sql`c.fecha_hora >= ${filtro.fechaDesdeInclusiva.toISOString()}::timestamptz`);
+  }
+  if (filtro.fechaHastaExclusiva !== undefined) {
+    condiciones.push(Prisma.sql`c.fecha_hora < ${filtro.fechaHastaExclusiva.toISOString()}::timestamptz`);
+  }
+  if (filtro.idVenta !== undefined) {
+    condiciones.push(Prisma.sql`c.id_venta_original = ${filtro.idVenta}`);
+  }
+  if (filtro.estado !== undefined) {
+    condiciones.push(Prisma.sql`c.estado::text = ${filtro.estado}`);
+  }
+  if (filtro.tipo === "CAMBIO") {
+    condiciones.push(Prisma.sql`${existeResolucion("CAMBIO")} AND NOT ${existeResolucion("REEMBOLSO")}`);
+  } else if (filtro.tipo === "REEMBOLSO") {
+    condiciones.push(Prisma.sql`${existeResolucion("REEMBOLSO")} AND NOT ${existeResolucion("CAMBIO")}`);
+  } else if (filtro.tipo === "MIXTO") {
+    condiciones.push(Prisma.sql`${existeResolucion("CAMBIO")} AND ${existeResolucion("REEMBOLSO")}`);
+  }
+
+  return condiciones.length === 0 ? Prisma.empty : Prisma.sql`WHERE ${Prisma.join(condiciones, " AND ")}`;
+}
+
+/**
+ * Busca una pagina del historial de devoluciones y el total que cumple el filtro. Es solo lectura.
+ * Incluye TODOS los documentos: los nuevos y los del modelo anterior, estos ultimos a traves de los renglones que relleno
+ * la migracion. Un documento sin renglones (creado por la ruta vieja despues de la migracion y sin relleno) igual aparece,
+ * con conteos en cero.
+ *
+ * Son DOS sentencias en un lote `RepeatableRead` (la misma foto para la lista y el total), sin consulta por documento:
+ * 1) un CTE pagina y filtra `cambios_mercaderia` (orden fecha descendente y, para desempatar, id descendente) y sobre las
+ * filas de esa pagina se resuelven los agregados de los dos tipos de renglones con `LEFT JOIN LATERAL`: conteo, suma del
+ * valor (hecha en SQL, con NUMERIC) y dos indicadores de resolucion con los que el service deriva el tipo;
+ * 2) el total, con el mismo `WHERE`.
+ * El `ORDER BY` se repite en el `SELECT` externo: el orden de un CTE no se conserva despues de los joins.
+ * Los NUMERIC salen con `::text` y los conteos con `::int`; el instante sale en UTC con `to_char`. Los nombres de usuario
+ * y de medio de pago son los vigentes. Ninguna sentencia nombra costos.
+ * @param filtro Filtro ya traducido (fechas como instantes).
+ * @param desplazamiento Filas a saltar.
+ * @param cantidadPorPagina Maximo de filas.
+ * @throws Los errores de Prisma, que terminan en 500.
+ */
+export async function buscarHistorialDevoluciones(
+  filtro: FiltroHistorialDevoluciones,
+  desplazamiento: number,
+  cantidadPorPagina: number,
+): Promise<PaginaHistorialDevoluciones> {
+  // El mismo WHERE en la pagina y en el conteo, para que el total sea coherente con la lista
+  const condicion = construirCondicionHistorial(filtro);
+
+  const [filas, totales] = await prisma.$transaction(
+    [
+      prisma.$queryRaw<FilaSqlHistorialDevolucion[]>(Prisma.sql`
+        WITH pagina AS (
+          SELECT c.id_cambio, c.fecha_hora, c.estado, c.id_venta_original, c.id_medio_pago, c.id_usuario,
+                 c.saldo_neto, c.saldo_resultante, c.monto_reembolsado
+          FROM public.cambios_mercaderia c
+          ${condicion}
+          ORDER BY c.fecha_hora DESC, c.id_cambio DESC
+          LIMIT ${cantidadPorPagina} OFFSET ${desplazamiento}
+        )
+        SELECT p.id_cambio,
+               to_char(p.fecha_hora AT TIME ZONE 'UTC', ${FORMATO_INSTANTE_UTC}) AS fecha_hora_texto,
+               p.estado::text AS estado,
+               p.id_venta_original,
+               v.numero_comprobante,
+               p.id_medio_pago,
+               m.nombre AS nombre_medio_pago,
+               p.id_usuario,
+               u.nombre AS nombre_usuario,
+               ${construirSqlSaldoNeto("p")} AS saldo_neto_texto,
+               d.cantidad::int AS cantidad_renglones_devueltos,
+               d.valor::text AS valor_devuelto_texto,
+               d.hay_cambio AS hay_renglon_cambio,
+               d.hay_reembolso AS hay_renglon_reembolso,
+               e.cantidad::int AS cantidad_renglones_entregados,
+               e.valor::text AS valor_entregado_texto
+        FROM pagina p
+        JOIN public.usuarios u ON u.id_usuario = p.id_usuario
+        LEFT JOIN public.ventas v ON v.id_venta = p.id_venta_original
+        LEFT JOIN public.medios_pago m ON m.id_medio_pago = p.id_medio_pago
+        LEFT JOIN LATERAL (
+          SELECT count(*) AS cantidad,
+                 COALESCE(sum(r.valor_prorrateado), 0) AS valor,
+                 COALESCE(bool_or(r.resolucion = 'CAMBIO'), false) AS hay_cambio,
+                 COALESCE(bool_or(r.resolucion = 'REEMBOLSO'), false) AS hay_reembolso
+          FROM public.renglones_devueltos r
+          WHERE r.id_cambio = p.id_cambio
+        ) d ON true
+        LEFT JOIN LATERAL (
+          SELECT count(*) AS cantidad,
+                 COALESCE(sum(r.subtotal), 0) AS valor
+          FROM public.renglones_entregados r
+          WHERE r.id_cambio = p.id_cambio
+        ) e ON true
+        ORDER BY p.fecha_hora DESC, p.id_cambio DESC
+      `),
+      prisma.$queryRaw<Array<{ total: number }>>(Prisma.sql`
+        SELECT count(*)::int AS total
+        FROM public.cambios_mercaderia c
+        ${condicion}
+      `),
+    ],
+    // RepeatableRead: las dos sentencias ven la misma foto aunque entre una devolucion nueva a mitad de camino
+    { isolationLevel: "RepeatableRead" },
+  );
+
+  return {
+    filas: filas.map((fila) => ({
+      idCambio: Number(fila.id_cambio),
+      // El texto ya es un instante ISO en UTC: `new Date` lo lee sin corrimiento
+      fechaHora: new Date(fila.fecha_hora_texto),
+      estado: convertirEstado(fila.estado),
+      idVentaOriginal: fila.id_venta_original === null ? null : Number(fila.id_venta_original),
+      numeroComprobanteVentaOriginal: fila.numero_comprobante,
+      cantidadRenglonesDevueltos: Number(fila.cantidad_renglones_devueltos),
+      cantidadRenglonesEntregados: Number(fila.cantidad_renglones_entregados),
+      hayRenglonCambio: fila.hay_renglon_cambio,
+      hayRenglonReembolso: fila.hay_renglon_reembolso,
+      valorDevueltoTotal: aDecimal(fila.valor_devuelto_texto),
+      valorEntregadoTotal: aDecimal(fila.valor_entregado_texto),
+      saldoNeto: aDecimal(fila.saldo_neto_texto),
+      medioPago:
+        fila.id_medio_pago === null || fila.nombre_medio_pago === null
+          ? null
+          : { idMedioPago: Number(fila.id_medio_pago), nombre: fila.nombre_medio_pago },
+      vendedor: { idUsuario: Number(fila.id_usuario), nombre: fila.nombre_usuario },
+    })),
+    totalRegistros: Number(totales[0]?.total ?? 0),
+  };
+}
+
+/** Convierte el texto del enum `estado_cambio` al tipo del dominio (la base solo admite ACTIVO y ANULADO). */
+function convertirEstado(texto: string): EstadoDevolucion {
+  return texto === "ANULADO" ? "ANULADO" : "ACTIVO";
+}
+
+// --- CONSULTA DE DETALLE ---
+
+/** Renglon devuelto dentro del JSON de la sentencia del detalle: todo importe y cantidad viaja como texto. */
+type JsonRenglonDevuelto = {
+  orden: number;
+  idProducto: number;
+  nombreProducto: string;
+  formatoVenta: string;
+  cantidad: ValorNumerico;
+  esBolsaAbierta: boolean;
+  pesoDevuelto: ValorNumerico | null;
+  resolucion: string;
+  motivo: string | null;
+  precioUnitario: ValorNumerico;
+  valorProrrateado: ValorNumerico;
+  idProductoStockIngresado: number;
+  nombreProductoStockIngresado: string;
+  cantidadStockIngresado: ValorNumerico;
+};
+
+/** Renglon entregado dentro del JSON de la sentencia del detalle. No incluye el costo congelado. */
+type JsonRenglonEntregado = {
+  orden: number;
+  idProducto: number;
+  nombreProducto: string;
+  formatoVenta: string;
+  cantidad: ValorNumerico;
+  precioUnitario: ValorNumerico;
+  subtotal: ValorNumerico;
+};
+
+/** Fila de la sentencia del detalle: el encabezado y los dos arreglos de renglones. */
+type FilaSqlDetalleDevolucion = {
+  id_cambio: number;
+  fecha_hora_texto: string;
+  estado: string;
+  id_caja: number;
+  id_venta_original: number | null;
+  numero_comprobante: string | null;
+  saldo_neto_texto: ValorNumerico;
+  id_medio_pago: number | null;
+  nombre_medio_pago: string | null;
+  monto_recibido_texto: ValorNumerico | null;
+  vuelto_texto: ValorNumerico | null;
+  id_usuario: number;
+  nombre_usuario: string;
+  fecha_hora_anulacion_texto: string | null;
+  motivo_anulacion: string | null;
+  id_usuario_anulacion: number | null;
+  nombre_usuario_anulacion: string | null;
+  renglones_devueltos_json: unknown;
+  renglones_entregados_json: unknown;
+};
+
+/**
+ * Comprueba que una columna de `json_agg` haya llegado como arreglo. `$queryRaw` no valida tipos: si llegara como texto,
+ * la respuesta saldria con el contrato roto y sin ningun error. El texto no se interpreta a proposito: taparia la causa.
+ * @param valor Lo que entrego la base.
+ * @param columna Nombre de la columna, para el mensaje.
+ * @returns El mismo arreglo.
+ * @throws {Error} Si no es un arreglo; termina en 500.
+ */
+function exigirArreglo<Elemento>(valor: unknown, columna: string): Elemento[] {
+  if (!Array.isArray(valor)) {
+    // El valor no va en el mensaje: solo que columna fallo y con que tipo llego
+    throw new Error(`La columna "${columna}" del detalle de devolucion no llego como arreglo (llego ${typeof valor})`);
+  }
+  return valor as Elemento[];
+}
+
+/**
+ * Lee una devolucion completa con UNA sola sentencia: el encabezado, el vendedor, el medio de pago, la venta, la
+ * auditoria de anulacion y los dos tipos de renglones como arreglos JSON (`json_agg` con `ORDER BY orden` dentro).
+ * Una sola sentencia ya es una foto consistente: no hace falta transaccion. Es solo lectura y sin bloqueos.
+ * Sirve igual para los documentos nuevos y para los anteriores (estos ultimos por sus renglones rellenados).
+ * Todo importe y cantidad dentro del JSON va con `::text` (un numero JSON pasaria por coma flotante). La sentencia NO
+ * nombra `costo_unitario_congelado`: el costo no sale de la base, asi que el VENDEDOR nunca lo ve.
+ * Los dos `JOIN` a `productos` de los renglones devueltos (el producto y el que recibio el stock) son internos a proposito:
+ * `renglones_devueltos.id_producto` e `id_producto_stock_ingresado` son `NOT NULL` con clave foranea `ON DELETE RESTRICT`
+ * (`schema.prisma`, modelo `RenglonDevuelto`), y el relleno copia `cambios_mercaderia.id_producto_stock_ingresado`, que tambien
+ * es `NOT NULL`. Un renglon no puede quedar sin producto, asi que ningun `JOIN` interno lo hace desaparecer del detalle.
+ * @returns El documento, o `null` si no existe (el service decide el 404).
+ * @throws Los errores de Prisma, o un `Error` si una columna JSON no llega como arreglo (500).
+ */
+export async function buscarDetalleDevolucion(idCambio: number): Promise<DevolucionConsultadaLeida | null> {
+  const filas = await prisma.$queryRaw<FilaSqlDetalleDevolucion[]>(Prisma.sql`
+    SELECT c.id_cambio,
+           to_char(c.fecha_hora AT TIME ZONE 'UTC', ${FORMATO_INSTANTE_UTC}) AS fecha_hora_texto,
+           c.estado::text AS estado,
+           c.id_caja,
+           c.id_venta_original,
+           v.numero_comprobante,
+           ${construirSqlSaldoNeto("c")} AS saldo_neto_texto,
+           c.id_medio_pago,
+           m.nombre AS nombre_medio_pago,
+           c.monto_recibido::text AS monto_recibido_texto,
+           c.vuelto::text AS vuelto_texto,
+           c.id_usuario,
+           u.nombre AS nombre_usuario,
+           to_char(c.fecha_hora_anulacion AT TIME ZONE 'UTC', ${FORMATO_INSTANTE_UTC}) AS fecha_hora_anulacion_texto,
+           c.motivo_anulacion,
+           c.id_usuario_anulacion,
+           ua.nombre AS nombre_usuario_anulacion,
+           (
+             SELECT COALESCE(json_agg(json_build_object(
+                      'orden', r.orden,
+                      'idProducto', r.id_producto,
+                      'nombreProducto', p.nombre,
+                      'formatoVenta', p.formato_venta::text,
+                      'cantidad', r.cantidad::text,
+                      'esBolsaAbierta', r.es_bolsa_abierta,
+                      'pesoDevuelto', r.peso_devuelto::text,
+                      'resolucion', r.resolucion::text,
+                      'motivo', r.motivo,
+                      'precioUnitario', r.precio_unitario::text,
+                      'valorProrrateado', r.valor_prorrateado::text,
+                      'idProductoStockIngresado', r.id_producto_stock_ingresado,
+                      'nombreProductoStockIngresado', ps.nombre,
+                      'cantidadStockIngresado', r.cantidad_stock_ingresado::text
+                    ) ORDER BY r.orden), '[]'::json)
+             FROM public.renglones_devueltos r
+             JOIN public.productos p ON p.id_producto = r.id_producto
+             JOIN public.productos ps ON ps.id_producto = r.id_producto_stock_ingresado
+             WHERE r.id_cambio = c.id_cambio
+           ) AS renglones_devueltos_json,
+           (
+             SELECT COALESCE(json_agg(json_build_object(
+                      'orden', r.orden,
+                      'idProducto', r.id_producto,
+                      'nombreProducto', p.nombre,
+                      'formatoVenta', p.formato_venta::text,
+                      'cantidad', r.cantidad::text,
+                      'precioUnitario', r.precio_unitario::text,
+                      'subtotal', r.subtotal::text
+                    ) ORDER BY r.orden), '[]'::json)
+             FROM public.renglones_entregados r
+             JOIN public.productos p ON p.id_producto = r.id_producto
+             WHERE r.id_cambio = c.id_cambio
+           ) AS renglones_entregados_json
+    FROM public.cambios_mercaderia c
+    JOIN public.usuarios u ON u.id_usuario = c.id_usuario
+    LEFT JOIN public.usuarios ua ON ua.id_usuario = c.id_usuario_anulacion
+    LEFT JOIN public.ventas v ON v.id_venta = c.id_venta_original
+    LEFT JOIN public.medios_pago m ON m.id_medio_pago = c.id_medio_pago
+    WHERE c.id_cambio = ${idCambio}
+  `);
+  const fila = filas[0];
+  if (fila === undefined) {
+    return null;
+  }
+
+  const devueltos = exigirArreglo<JsonRenglonDevuelto>(fila.renglones_devueltos_json, "renglones_devueltos_json");
+  const entregados = exigirArreglo<JsonRenglonEntregado>(fila.renglones_entregados_json, "renglones_entregados_json");
+
+  return {
+    idCambio: Number(fila.id_cambio),
+    fechaHora: new Date(fila.fecha_hora_texto),
+    estado: convertirEstado(fila.estado),
+    idCaja: Number(fila.id_caja),
+    saldoNeto: aDecimal(fila.saldo_neto_texto),
+    ventaOriginal:
+      fila.id_venta_original === null
+        ? null
+        : { idVenta: Number(fila.id_venta_original), numeroComprobante: fila.numero_comprobante },
+    medioPago:
+      fila.id_medio_pago === null || fila.nombre_medio_pago === null
+        ? null
+        : { idMedioPago: Number(fila.id_medio_pago), nombre: fila.nombre_medio_pago },
+    montoRecibido: fila.monto_recibido_texto === null ? null : aDecimal(fila.monto_recibido_texto),
+    vuelto: fila.vuelto_texto === null ? null : aDecimal(fila.vuelto_texto),
+    vendedor: { idUsuario: Number(fila.id_usuario), nombre: fila.nombre_usuario },
+    // Solo se arma si estan las tres columnas: es lo que escribe una anulacion completa; cualquier otro caso es nulo
+    anulacion:
+      fila.fecha_hora_anulacion_texto === null ||
+      fila.motivo_anulacion === null ||
+      fila.id_usuario_anulacion === null ||
+      fila.nombre_usuario_anulacion === null
+        ? null
+        : {
+            fechaHora: new Date(fila.fecha_hora_anulacion_texto),
+            usuario: { idUsuario: Number(fila.id_usuario_anulacion), nombre: fila.nombre_usuario_anulacion },
+            motivo: fila.motivo_anulacion,
+          },
+    renglonesDevueltos: devueltos.map((renglon) => ({
+      orden: Number(renglon.orden),
+      idProducto: Number(renglon.idProducto),
+      nombreProducto: renglon.nombreProducto,
+      formatoVenta: convertirFormatoVenta(renglon.formatoVenta),
+      cantidad: aDecimal(renglon.cantidad),
+      esBolsaAbierta: renglon.esBolsaAbierta,
+      pesoDevuelto: renglon.pesoDevuelto === null ? null : aDecimal(renglon.pesoDevuelto),
+      resolucion: renglon.resolucion === "REEMBOLSO" ? "REEMBOLSO" : "CAMBIO",
+      motivo: renglon.motivo,
+      precioUnitario: aDecimal(renglon.precioUnitario),
+      valorProrrateado: aDecimal(renglon.valorProrrateado),
+      idProductoStockIngresado: Number(renglon.idProductoStockIngresado),
+      nombreProductoStockIngresado: renglon.nombreProductoStockIngresado,
+      cantidadStockIngresado: aDecimal(renglon.cantidadStockIngresado),
+    })),
+    renglonesEntregados: entregados.map((renglon) => ({
+      orden: Number(renglon.orden),
+      idProducto: Number(renglon.idProducto),
+      nombreProducto: renglon.nombreProducto,
+      formatoVenta: convertirFormatoVenta(renglon.formatoVenta),
+      cantidad: aDecimal(renglon.cantidad),
+      precioUnitario: aDecimal(renglon.precioUnitario),
+      subtotal: aDecimal(renglon.subtotal),
+    })),
   };
 }

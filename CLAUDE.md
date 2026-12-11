@@ -52,7 +52,7 @@ Para consultar el modelo de datos relacional, los Casos de Uso Base (CUB) y las 
 - **Ampliación aditiva de ventas para las maquetas del front** (solo lectura, sin cambios de base de datos; no se quitó ni cambió de tipo ningún campo existente):
   - `GET /api/ventas` suma cuatro filtros opcionales, con los nombres del front, que se combinan con AND entre sí y con los de fecha, producto y estado: `origen` (`MOSTRADOR` | `DIGITAL`), `medioPago` (id entero positivo o el literal `MIXTO` en mayúsculas; en minúsculas da 400), `textoCliente` (hasta 100 caracteres) y `numeroComprobante` (hasta 30). `textoCliente` busca por el nombre del deudor (`deudor.nombreCompleto`, desde #38; una venta sin deudor, de contado o anterior al vínculo, nunca coincide) y ya no mira `clienteReferencia`. Deudor y comprobante son coincidencia parcial sin distinguir mayúsculas (`contains` insensible; `%` y `_` actúan como comodines, igual que `busqueda` en productos), y un valor vacío tras el recorte equivale a no filtrar. `medioPago` con un id devuelve solo las ventas con exactamente un pago, y que ese pago sea de ese medio (regla confirmada por el dueño del front); las ventas mixtas (más de un pago) salen únicamente con `medioPago=MIXTO`, así que los filtros puntuales y `MIXTO` son conjuntos disjuntos: ninguna venta aparece en dos. `MIXTO` incluye las anuladas, que conservan sus pagos; un fiado pendiente no tiene pagos y no coincide con ninguno. Como Prisma no cuenta relaciones dentro de un `where`, se agrupan antes los pagos por venta (`groupBy` con `having` > 1) y esos ids mixtos sirven a ambos filtros: `MIXTO` filtra `idVenta in (ids)` y un medio puntual combina `some` de ese medio con `idVenta notIn (ids)`.
   - Salida de `GET /api/ventas`: `fechaHoraServidor` en la raíz (tomada una sola vez en el service, después de leer) y, por venta, `fechaHoraLimiteModificacion` y `cantidadCambiosActivos`. `fechaHoraLimiteModificacion` = (`fechaHoraPago` ?? `fechaHora`) + `LIMITE_MINUTOS_ANULACION`, `null` si la venta está `ANULADA`; la calcula `calcularLimiteModificacionVenta` (`ventas.service.ts`), que es la misma regla que `evaluarAnulacion`: si cambia una hay que cambiar la otra (ambas lo dicen en un comentario). `cantidadCambiosActivos` cuenta los cambios `ACTIVO` con `idVentaOriginal` de la venta, con un solo `groupBy` por página (sin N+1); 0 si no hay. El historial corre en una transacción interactiva `RepeatableRead` (ids mixtos si hace falta, lista, total con el mismo `where` y conteo de cambios).
-  - `GET /api/ventas/:idVenta` suma `fechaHoraServidor` en la raíz, `venta.fechaHoraLimiteModificacion` (`null` si está `ANULADA`) y, por ítem, `cantidadYaDevuelta` (texto con 3 decimales, `"0.000"` si nada): la suma de `cantidadDevuelta` de los cambios `ACTIVO` vinculados a la venta cuyo producto devuelto es el del ítem. Es el total del producto, no de la línea: si el producto figura en más de una línea (solo datos antiguos, el alta lo prohíbe), todas llevan el mismo valor, igual que el tope del alta de cambios. La venta y el `groupBy` se leen en un `$transaction([...])` con `RepeatableRead` explícito (el nivel por defecto no garantiza la misma foto); si la venta no existe responde 404 antes de armar nada.
+  - `GET /api/ventas/:idVenta` suma `fechaHoraServidor` en la raíz, `venta.fechaHoraLimiteModificacion` (`null` si está `ANULADA`) y, por ítem, `cantidadYaDevuelta` (texto con 3 decimales, `"0.000"` si nada): la suma de `cantidadDevuelta` de los cambios `ACTIVO` vinculados a la venta cuyo producto devuelto es el del ítem. Es el total del producto, no de la línea: si el producto figura en más de una línea (solo datos antiguos, el alta lo prohíbe), todas llevan el mismo valor, igual que el tope del alta de cambios. **Desde #75** es la suma de las cantidades de los documentos ACTIVOS (cambios, reembolsos y devoluciones con renglones, todos sus renglones) con la misma consulta que usa el alta de devoluciones, y cada ítem suma `cantidadDevolvible` (ver la sección de #75). La venta y lo ya devuelto se leen en un `$transaction([...])` con `RepeatableRead` explícito (el nivel por defecto no garantiza la misma foto); si la venta no existe responde 404 antes de armar nada.
   - Criterio compartido: `construirCondicionCambiosActivos` (`cambios-mercaderia.repository.ts`) es la única definición de "cambio activo de una venta" (`idVentaOriginal` y `estado: "ACTIVO"`) y la usan el tope del alta de cambios y las dos consultas nuevas de ventas.
   - Deuda técnica: `ventas.repository.ts` importa de `cambios-mercaderia.repository.ts` (el cruce entre módulos ya existía en sentido inverso) y `ventas.types.ts` toma `DecimalExacto` de `inventario.types.ts`; la lista de ids mixtos (`IN` con `MIXTO`, `NOT IN` con un medio puntual) crece con la cantidad de ventas mixtas (alternativa futura sin cambiar el contrato: para un medio puntual, `pagos: { some: { idMedioPago }, every: { idMedioPago } }`, que equivale a "exactamente un pago" por la unicidad `idVenta` + `idMedioPago`, y para `MIXTO` un `OR` por medio de pago); no hay tests automáticos.
 - **Cambios alineados con las maquetas del front (#30)** (el alta es aditiva: no se quitó ni renombró ningún campo; sin cambios de base de datos aparte de mapear columnas ya existentes):
@@ -410,7 +410,7 @@ Solo lectura (RF-INVENTARIO-01). Sin cambios de base de datos ni de `schema.pris
 - **Deuda anterior a #69:** una URL mal codificada (por ejemplo `/api/proveedores/%ZZ` y `/api/productos/%ZZ`) responde 500 antes de pasar por la sesión. Viene de `manejo-errores.ts`, que no reconoce ese error y cae en el 500 genérico.
 
 # Ventas: devolución con renglones, alta (#72)
-Un solo documento de devolución sobre una venta, con varios productos devueltos (cada uno **CAMBIO** o **REEMBOLSO**) y varios entregados. Es `POST /api/devoluciones`, en el módulo nuevo `src/modules/devoluciones/` (capas CSD). **Las rutas de `/api/cambios-mercaderia` no cambiaron** y siguen funcionando; Deudores y Seguridad tampoco. Solo el alta: la consulta, el historial y la anulación de estos documentos van en otros issues.
+Un solo documento de devolución sobre una venta, con varios productos devueltos (cada uno **CAMBIO** o **REEMBOLSO**) y varios entregados. Es `POST /api/devoluciones`, en el módulo nuevo `src/modules/devoluciones/` (capas CSD). **Las rutas de `/api/cambios-mercaderia` no cambiaron** y siguen funcionando; Deudores y Seguridad tampoco. Solo el alta: el historial y el detalle son de #75 (ver más abajo) y la anulación de estos documentos va en otro issue.
 
 - **Roles y requisitos:** VENDEDOR, GESTOR_COMERCIAL y GERENTE (`requerirRol`); exige caja abierta incluso con saldo neto 0. El usuario es el del token: un `idUsuario` en el body se descarta sin error. Montado en `server.ts` justo después de `/api/cambios-mercaderia`.
 - **Body:** `idVentaOriginal` (obligatorio); `renglonesDevueltos` (1 a 10: `idProductoDevuelto`, `cantidadDevuelta`, `resolucion`, `motivoCambio` de 1 a 200 recortado, `esBolsaAbierta?`, `pesoDevuelto?`); `renglonesEntregados` (0 a 10, por omisión `[]`: `idProductoEntregado`, `cantidadEntregada`); `idMedioPago?`; `montoRecibido?`. Sin productos repetidos dentro de un lado (el error va en el segundo); el mismo producto sí puede estar en ambos lados. No viajan precios, valores, saldo, vuelto ni producto que recibe el stock.
@@ -432,12 +432,12 @@ Un solo documento de devolución sobre una venta, con varios productos devueltos
   - **"Ya devuelto"** sale de un `UNION ALL` que, por cada fila de la venta, toma **una sola fuente** según `con_renglones`: los renglones en los documentos nuevos y las columnas heredadas en las filas viejas (con valor `monto_reembolsado`, o `round(cant_entregada × precio_entregado, 2) − saldo_resultante` en los cambios). Así no hay doble conteo ni faltantes.
   - **Relleno aplicado:** los 48 cambios que existían tienen su renglón devuelto y su renglón entregado (verificado: 48 / 48 / 48, sin filas sin renglón, stock conservado).
 - **Trigger a borrar en el issue de anulación con renglones:** `cambios_mercaderia_bloquear_anulacion_con_renglones`. Hoy bloquea en la base que la ruta vieja `POST /api/cambios-mercaderia/:idCambio/anulacion` anule un documento con `con_renglones`, porque esa ruta solo revertiría el stock del primer renglón. **Debe eliminarse, junto con el SQL del issue de anulación, cuando la anulación sepa revertir todos los renglones**; si no, ese issue no podrá anular nada. Mientras exista, anular un documento nuevo da un error de la base, no un 409 del backend.
-- **El relleno debe repetirse antes de que cambien los lectores:** las rutas viejas siguen creando filas **sin renglones** (`con_renglones = false`). **Los lectores existentes (historial, detalle, venta, anulación) siguen leyendo las columnas heredadas, que en un documento nuevo son solo el espejo del primer renglón: ver la deuda de lectores más abajo.** Antes de que el historial, el detalle o la anulación pasen a leer los renglones, hay que volver a correr el relleno para las filas creadas después de la migración (las que tienen `con_renglones = false` y ningún renglón), y verificar de nuevo "sin filas sin renglón". El relleno es idempotente solo si se lo condiciona a "sin renglones": hay que escribirlo así.
-- **Riesgo de las rutas viejas sobre un mismo ticket:** `cambios` y `reembolsos` de `/api/cambios-mercaderia` ven de un documento nuevo **solo el espejo (el primer renglón)**: su tope de cantidad devuelta (`sumarCantidadYaDevuelta`) y el de lo reembolsado no cuentan los demás renglones. Si en una misma venta se usa primero `POST /api/devoluciones` con varios renglones y después una ruta vieja, esta puede aceptar más de lo debido (cantidad por encima de lo vendido o reembolso por encima de lo pagado). Al revés, el alta nueva sí ve todo lo anterior (el `UNION ALL`). Ambas bloquean la misma venta (`FOR UPDATE`), así que no hay carreras, pero la contabilidad queda cruzada. Mitigación: no mezclar rutas en un ticket hasta migrar al front; la anulación de la venta sí cuenta estos documentos (el encabezado es un cambio activo: 409 `VENTA_CON_CAMBIOS`).
+- **El relleno debe repetirse antes de cada deploy mientras la ruta vieja de cambios siga viva:** las rutas viejas siguen creando filas **sin renglones** (`con_renglones = false`). Desde #75 el historial y el detalle de devoluciones, y `cantidadYaDevuelta` de una venta, leen los renglones (ver "Ventas: devoluciones con renglones, historial y detalle (#75)"), así que hay que volver a correr el relleno para las filas creadas después de la migración (las que tienen `con_renglones = false` y ningún renglón) y verificar de nuevo "sin filas sin renglón". El SQL idempotente está en la sección de #75. La anulación sigue leyendo las columnas heredadas.
+- **Riesgo de las rutas viejas sobre un mismo ticket (las de ESCRITURA; los lectores se corrigieron en #75):** `cambios` y `reembolsos` de `/api/cambios-mercaderia` ven de un documento nuevo **solo el espejo (el primer renglón)**: su tope de cantidad devuelta (`sumarCantidadYaDevuelta`) y el de lo reembolsado no cuentan los demás renglones. Si en una misma venta se usa primero `POST /api/devoluciones` con varios renglones y después una ruta vieja, esta puede aceptar más de lo debido (cantidad por encima de lo vendido o reembolso por encima de lo pagado). Al revés, el alta nueva sí ve todo lo anterior (el `UNION ALL`). Ambas bloquean la misma venta (`FOR UPDATE`), así que no hay carreras, pero la contabilidad queda cruzada. Mitigación: no mezclar rutas en un ticket hasta migrar al front; la anulación de la venta sí cuenta estos documentos (el encabezado es un cambio activo: 409 `VENTA_CON_CAMBIOS`).
 - **Deuda conocida y riesgos de despliegue:**
-  - **Front:** el historial actual consume `/api/cambios-mercaderia` y exige `idProductoEntregado` numérico: **un documento solo de reembolso (sin entregados) rompe esa página** (igual que pasaba con el reembolso de #59). Hasta adaptar el front, las pruebas reales deben incluir siempre al menos un producto entregado.
+  - **Front:** el historial actual consume `/api/cambios-mercaderia` (desde #75 ya no lista los documentos con renglones: debe pasar a `GET /api/devoluciones`) y exige `idProductoEntregado` numérico: **un documento solo de reembolso (sin entregados) rompe esa página** (igual que pasaba con el reembolso de #59). Hasta adaptar el front, las pruebas reales deben incluir siempre al menos un producto entregado.
   - **PENDIENTE de #59, heredado:** los cambios viejos se acreditan a precio de lista y pueden superar lo pagado. Con el "ya reconocido" del `UNION ALL`, esos valores viejos pueden dejar menos de lo esperado para devolver (o nada: 409 `SIN_MONTO_REEMBOLSABLE`).
-  - **Deuda de lectores (se resuelve en el issue de lectores):** los lectores viejos no entienden un documento con varios renglones, porque leen el espejo del primer renglón. Ejemplos: el historial de cambios muestra un MIXTO como REEMBOLSO con `valorDevuelto` 4500 en vez de 9000; un CAMBIO de dos devueltos y dos entregados muestra solo el primer entregado; `GET /api/ventas/:id` cuenta como ya devuelto solo el primer renglón.
+  - **Deuda de lectores: resuelta en #75** (historial y detalle de devoluciones, `GET /api/ventas/:id`, y las rutas viejas de lectura ya no muestran mal un documento con renglones). Queda pendiente la ANULACIÓN con renglones y los topes de las rutas viejas de escritura (ver el riesgo de arriba).
   - **Duplicados de `cambios-mercaderia` y `ventas`:** `leerVentaParaDevolucion` es una copia de `leerVentaParaReembolso`; también quedan copiados `bloquearVenta`, el tipo `ClienteTransaccion` y el mapeo de `P2028`/`P2034` a 409. Hay que sacarlos a `shared`.
   - **Sin bloqueo:** la caja abierta y el medio de pago se leen sin lock (la caja podría cerrarse, o el medio desactivarse, entre la lectura y el commit). El usuario del token se valida en la misma sentencia (sin viaje extra) y tampoco se bloquea.
   - **Dependencia de Prisma en el cálculo:** `devoluciones.calculo.ts` importa funciones de `cambios-mercaderia.service`, que arrastra el cliente de Prisma; por eso la prueba 6.a en memoria necesita una `DATABASE_URL` falsa aunque no se conecte. Se resuelve moviendo esas funciones puras a un módulo sin Prisma.
@@ -455,9 +455,162 @@ Un solo documento de devolución sobre una venta, con varios productos devueltos
 - **Cuánto vale lo devuelto:** lo que el cliente pagó de verdad por ese producto (con el descuento y el recargo de su venta incluidos), no el precio de lista. La suma de todo lo devuelto de una venta nunca supera lo que se pagó.
 - **Saldo:** valor entregado menos valor devuelto. Positivo: el cliente paga la diferencia. Negativo: se le devuelve dinero. Cero: no hay movimiento de plata, pero igual se necesita una caja abierta. Un cambio no devuelve dinero: lo entregado tiene que cubrir lo que se cambia; si el cliente quiere dinero, ese producto se marca como reembolso.
 - **Qué exige:** venta cobrada y no fiada, caja abierta, productos que estén en el ticket, cantidad no mayor a lo vendido menos lo ya devuelto, y stock del producto que se lleva.
-- **Qué no cambia:** las pantallas y rutas actuales de cambio y de reembolso siguen igual. **Pendiente:** consulta, historial y anulación del documento nuevo, y adaptar el front.
+- **Qué no cambia:** las pantallas y rutas actuales de cambio y de reembolso siguen igual. **Pendiente:** la anulación del documento nuevo y adaptar el front (la consulta y el historial son de #75).
 - **Texto propuesto para el SSOT** (no se agregó nada al registro de cambios sin autorización de Nahuel): "Devolución con renglones (CUB de cambios y devoluciones): una devolución puede incluir hasta 10 productos devueltos y hasta 10 entregados de una misma venta. Cada producto devuelto se resuelve como cambio o como reembolso. El valor de lo devuelto es lo pagado, prorrateado por producto y cantidad. El saldo neto es lo entregado menos lo devuelto: si es positivo se cobra, si es negativo se devuelve en el medio de pago elegido y si es cero no hay movimiento. Se requiere una caja abierta. Los cambios deben quedar cubiertos por lo entregado. No se admiten devoluciones de ventas anuladas, pendientes de pago o fiadas."
 - **Contradicciones y huecos del SSOT a revisar:** el SSOT todavía dice que no hay reembolso en dinero (ver #59) y no describe el documento con varios renglones ni el saldo negativo; tampoco define qué pasa con la anulación de un documento mixto (la anulación con renglones es otro issue).
+
+# Ventas: devoluciones con renglones, historial y detalle (#75)
+Segundo issue de las devoluciones con renglones: **solo lectura, sin escrituras ni bloqueos y sin tocar `prisma/schema.prisma`**. El alta (#72) y las rutas viejas de escritura no cambiaron (solo se extrajo una consulta, ver abajo). Módulo `src/modules/devoluciones/`, con cambios mínimos en `ventas` y `cambios-mercaderia`.
+
+- **Rutas y roles:** `GET /api/devoluciones` (historial) y `GET /api/devoluciones/:idCambio` (detalle). VENDEDOR, GESTOR_COMERCIAL y GERENTE (los mismos del historial de cambios; son los tres roles del enum, así que no hay 403), sin exigir caja abierta. Sin token, 401. El SSOT todavía no tiene el Cuadro de acciones del historial: los roles salen del código.
+- **Historial, query (todo opcional):** `pagina` (1), `cantidadPorPagina` (20, máximo 100, las constantes de ventas), `fechaDesde` y `fechaHasta` (AAAA-MM-DD, inclusivas, hora de Argentina, `fechaDesde` no posterior a `fechaHasta`), `idVenta` (venta original), `estado` (`ACTIVO` | `ANULADO`) y `tipo` (`CAMBIO` | `REEMBOLSO` | `MIXTO`); se combinan con AND. Un parámetro vacío (`?estado=`) o repetido es 400, no equivale a omitirlo. Orden fijo `fecha_hora` y `id_cambio` descendentes. Los mensajes del 400 nombran el campo y nunca repiten el valor recibido (`devoluciones.schemas.ts`, con sus propios `enteroConsultaSchema` y `fechaConsultaSchema`).
+- **Historial, respuesta 200:** `{ exito, fechaHoraServidor, devoluciones[], paginacion { pagina, cantidadPorPagina, totalRegistros, totalPaginas } }` (una página fuera de rango da lista vacía). Cada fila: `idCambio`, `fechaHora`, `estado`, `idVentaOriginal`, `numeroComprobanteVentaOriginal`, `tipo`, `cantidadRenglonesDevueltos`, `cantidadRenglonesEntregados`, `valorDevueltoTotal`, `valorEntregadoTotal`, `saldoNeto`, `sentidoSaldoNeto`, `medioPago { idMedioPago, nombre }` (nulo con neto 0) y `vendedor { idUsuario, nombre }` (el mismo campo que en el detalle y en el alta). No trae `saldoResultante`, `montoReembolsado`, los productos "del primer renglón" ni `fechaHoraLimiteModificacion` (no tienen sentido con varios renglones, y la anulación de estos documentos todavía no existe).
+- **Detalle, respuesta 200:** `{ exito, fechaHoraServidor, devolucion }`; `devolucion` trae `idCambio`, `fechaHora`, `estado`, `tipo`, `ventaOriginal { idVenta, numeroComprobante }`, `valorDevueltoTotal`, `valorEntregadoTotal`, `saldoNeto`, `sentidoSaldoNeto`, `medioPago`, `montoRecibido`, `vuelto`, `idCaja`, `vendedor { idUsuario, nombre }`, `anulacion { fechaHora, usuario, motivo }` (nula si no está anulado o se anuló antes de la auditoría) y los renglones por `orden`, con las mismas formas `RenglonDevueltoRespuesta` y `RenglonEntregadoRespuesta` que devuelve el alta (incluido `productoStockIngresado`). **Nunca devuelve costos:** la sentencia no nombra `costo_unitario_congelado`, así que no sale de la base (el VENDEDOR no los ve). `idCambio` no entero es 400 `DATOS_INVALIDOS`; inexistente, 404 `CAMBIO_NO_ENCONTRADO` (código reutilizado de cambios: el documento es una fila de `cambios_mercaderia`).
+- **Todos los documentos:** se leen los de `con_renglones = true` y los viejos, estos últimos por los renglones que rellenó la migración (y el relleno de abajo). Un documento sin renglones aparece igual, con conteos en 0 y `tipo: null`: es la señal de que falta correr el relleno.
+- **Tipo:** `derivarTipoDevolucion` (`devoluciones.service.ts`, pura; delega en `determinarTipoDevolucion` del alta para que haya una sola regla): todos CAMBIO = `CAMBIO`, todos REEMBOLSO = `REEMBOLSO`, ambos = `MIXTO`, ninguno = `null`. Sale de los renglones, **nunca** de las columnas heredadas del encabezado (en un documento nuevo son un espejo). El filtro `tipo` usa `EXISTS` / `NOT EXISTS` sobre `renglones_devueltos`.
+- **Valores y saldo neto:** `valorDevueltoTotal` = suma de `valor_prorrateado` y `valorEntregadoTotal` = suma de `subtotal`, **sumadas en SQL** (NUMERIC, sin floats). `saldoNeto` = entregado − devuelto, con signo. Un documento nuevo trae `saldo_neto`; **uno viejo no (no hubo relleno retroactivo) y se deriva de sus columnas: un cambio es un ingreso de `saldo_resultante` y un reembolso una salida de `monto_reembolsado` (negativa)**, `COALESCE(saldo_neto, CASE WHEN monto_reembolsado IS NOT NULL THEN -monto_reembolsado ELSE saldo_resultante END)`. Importes como texto con 2 decimales y cantidades con 3, igual que el alta.
+- **Sentido:** `derivarSentidoSaldoNeto` (pura) usa el vocabulario del alta, **`INGRESO` (neto positivo), `SALIDA` (negativo) y `SIN_MOVIMIENTO` (cero)**, no `EGRESO`. Sale **siempre de `saldoNeto`**, nunca de `monto_reembolsado` ni de `saldo_resultante`: un REEMBOLSO con neto 0 conserva `monto_reembolsado` en el encabezado pero no tiene medio de pago ni movimiento de caja, y debe leerse como `SIN_MOVIMIENTO`. Mira el cero primero (`isZero` cubre también el −0, que `determinarSentidoMovimiento` del alta, usada en su respuesta, contaría como `SALIDA`; es inalcanzable desde PostgreSQL, cuyo NUMERIC no tiene −0, y no se tocó el alta).
+- **Consultas a la base (cada viaje cuesta de 250 a 300 ms desde la PC de Nahuel):** el historial hace **2 sentencias** en un `$transaction([...])` `RepeatableRead` (la página con todos sus agregados y el total con el mismo `WHERE`; sin consulta por documento): un CTE pagina y filtra `cambios_mercaderia` y sobre esas filas dos `LEFT JOIN LATERAL` (conteo, suma e indicadores `bool_or` por resolución de los devueltos; conteo y suma de los entregados); el `ORDER BY fecha_hora DESC, id_cambio DESC` se repite en el `SELECT` externo porque el orden del CTE no sobrevive a los joins. El detalle hace **1 sentencia** (encabezado, usuarios, medio, venta y, con `json_agg(... ORDER BY orden)`, los dos arreglos de renglones; todo importe y cantidad dentro del JSON va con `::text` y una guarda exige que las columnas lleguen como arreglo). `GET /api/ventas/:idVenta` suma **0 consultas** (la que contaba lo ya devuelto se reemplazó por otra en el mismo lote). Las rutas viejas de lectura no suman consultas. Los instantes salen con `to_char(... AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')` (igual que cuentas corrientes): **la `Z` fija solo es correcta si `fecha_hora` es `timestamptz`** (`schema.prisma` lo declara así; confirmarlo en la primera lectura contra la base).
+- **`GET /api/ventas/:idVenta`:** cada ítem suma `cantidadDevolvible` (texto con 3 decimales) = lo vendido (suma de las líneas del producto) menos `cantidadYaDevuelta`, nunca negativo; no mira el estado de la venta (una anulada, pendiente o fiada no admite devoluciones: se decide con `venta.estado`). **`cantidadYaDevuelta` ya existía** (nombre y tipo no cambian): lo que cambia es que ahora cuenta todos los renglones de los documentos ACTIVOS, nuevos y viejos, con **la misma consulta que el alta**: `construirSqlDevueltoPrevio` (extraída del alta en un commit aparte, solo mover el SQL, sin cláusulas de bloqueo; la comparación contra el original de `develop` dio texto y valores idénticos) y `construirSqlCantidadYaDevueltaPorProducto`, que la agrupa por producto en SQL, ambas en `devoluciones.repository.ts`. Los ANULADOS no cuentan. **Con bolsa abierta cuenta bolsas enteras del producto devuelto** (la `cantidad` del renglón o del cambio), nunca los kilos del granel, como el tope del alta.
+- **Rutas viejas de cambios (decisión):** los documentos con `con_renglones = true` **dejan de aparecer** en `GET /api/cambios-mercaderia` (el mismo `where` filtra lista y total, así que la paginación y los totales son coherentes) y `GET /api/cambios-mercaderia/:idCambio` de uno de ellos responde **409 `DEVOLUCION_CON_RENGLONES`** con el mensaje "El cambio N es una devolución con renglones: consultalo en GET /api/devoluciones/N" (se evalúa después del 404). El código es nuevo en `CODIGOS_ERROR_CAMBIO`: **el enum `CodigoErrorCambio` del front no lo tiene todavía**. Un documento sin renglones (`con_renglones = false`) se lista y se consulta como siempre. Las rutas viejas de escritura no cambiaron.
+- **Errores:** 400 `{ exito: false, mensaje, errores: [{ campo, mensaje }], codigo: "DATOS_INVALIDOS" }` (también el historial, a diferencia del historial viejo); 401 y 403 de autenticación sin `codigo`; 404 `CAMBIO_NO_ENCONTRADO`; 409 `DEVOLUCION_CON_RENGLONES` (solo el detalle viejo).
+- **Documentado en `src/shared/openapi.ts`** (tag "Ventas"), con los parámetros derivados de los esquemas Zod.
+
+## Relleno de renglones (SIN EJECUTAR; lo corre Nahuel a mano antes de cada deploy)
+Los cambios creados por la ruta vieja después de la migración (por ejemplo el 77) no tienen renglones y no figurarían bien en el historial nuevo. El SQL de la migración de #72 no está por escrito: **este se derivó del esquema y de los `CHECK` descritos en `schema.prisma` y del criterio de `construirSqlDevueltoPrevio`; está escrito, no ejecutado y hay que confirmarlo contra la base (consultas A, B y C) antes de correrlo.** Es idempotente: solo inserta donde faltan renglones (`NOT EXISTS` y `ON CONFLICT DO NOTHING`); correrlo dos veces no cambia nada.
+
+```sql
+BEGIN;
+
+-- Renglón devuelto de los cambios viejos que no tienen ninguno
+INSERT INTO public.renglones_devueltos
+  (id_cambio, orden, id_producto, cantidad, es_bolsa_abierta, peso_devuelto, resolucion, motivo,
+   precio_unitario, valor_prorrateado, id_producto_stock_ingresado, cantidad_stock_ingresado)
+SELECT c.id_cambio, 1, c.id_producto_devuelto, c.cantidad_devuelta, c.es_bolsa_abierta,
+       CASE WHEN c.es_bolsa_abierta THEN c.cantidad_stock_ingresado END,            -- con bolsa abierta la columna guarda los kilos
+       (CASE WHEN c.monto_reembolsado IS NOT NULL THEN 'REEMBOLSO' ELSE 'CAMBIO' END)::public.resolucion_devolucion,
+       c.motivo_cambio,                                                              -- ver consulta C si la columna no admite nulos
+       c.precio_unitario_devuelto,
+       CASE WHEN c.monto_reembolsado IS NOT NULL THEN c.monto_reembolsado
+            ELSE round(c.cantidad_entregada * c.precio_unitario_entregado, 2) - c.saldo_resultante END,
+       c.id_producto_stock_ingresado, c.cantidad_stock_ingresado
+FROM public.cambios_mercaderia c
+WHERE NOT c.con_renglones
+  AND NOT EXISTS (SELECT 1 FROM public.renglones_devueltos r WHERE r.id_cambio = c.id_cambio)
+ON CONFLICT (id_cambio, id_producto) DO NOTHING;
+
+-- Renglón entregado (solo si el cambio entregó algo; un reembolso viejo no entrega)
+INSERT INTO public.renglones_entregados
+  (id_cambio, orden, id_producto, cantidad, precio_unitario, costo_unitario_congelado, subtotal)
+SELECT c.id_cambio, 1, c.id_producto_entregado, c.cantidad_entregada, c.precio_unitario_entregado,
+       c.costo_unitario_congelado_entregado, round(c.cantidad_entregada * c.precio_unitario_entregado, 2)
+FROM public.cambios_mercaderia c
+WHERE NOT c.con_renglones
+  AND c.id_producto_entregado IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM public.renglones_entregados e WHERE e.id_cambio = c.id_cambio)
+ON CONFLICT (id_cambio, id_producto) DO NOTHING;
+
+COMMIT;
+```
+
+**Verificación después de correrlo (solo lectura; esperado 0 filas en cada una):**
+```sql
+-- V1: cambios sin renglón devuelto
+SELECT c.id_cambio FROM public.cambios_mercaderia c
+WHERE NOT EXISTS (SELECT 1 FROM public.renglones_devueltos r WHERE r.id_cambio = c.id_cambio);
+
+-- V2: cambios con producto entregado y sin renglón entregado
+SELECT c.id_cambio FROM public.cambios_mercaderia c
+WHERE c.id_producto_entregado IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM public.renglones_entregados e WHERE e.id_cambio = c.id_cambio);
+
+-- V3: saldo neto (derivado en los viejos) distinto de entregado − devuelto
+SELECT c.id_cambio
+FROM public.cambios_mercaderia c
+LEFT JOIN LATERAL (SELECT COALESCE(SUM(r.valor_prorrateado), 0) AS valor FROM public.renglones_devueltos r WHERE r.id_cambio = c.id_cambio) d ON true
+LEFT JOIN LATERAL (SELECT COALESCE(SUM(e.subtotal), 0) AS valor FROM public.renglones_entregados e WHERE e.id_cambio = c.id_cambio) e ON true
+WHERE COALESCE(c.saldo_neto, CASE WHEN c.monto_reembolsado IS NOT NULL THEN -c.monto_reembolsado ELSE c.saldo_resultante END)
+      <> e.valor - d.valor;
+```
+
+**Consulta A (sin ejecutar): ¿el SELECT del relleno reproduce los renglones que ya existen de los cambios viejos ya rellenados?** Compara lo que insertarían los dos `INSERT` con lo guardado hoy por la migración; se espera `diferencias = 0` y `comparados` igual a los cambios viejos que ya tienen renglones (48 al cierre de #72), para que el 0 no sea vacío. Si da diferencias, el relleno NO equivale a la migración: no correrlo y revisar la fórmula.
+```sql
+WITH esperado_devuelto AS (
+  SELECT c.id_cambio, 1 AS orden, c.id_producto_devuelto AS id_producto, c.cantidad_devuelta AS cantidad,
+         c.es_bolsa_abierta, CASE WHEN c.es_bolsa_abierta THEN c.cantidad_stock_ingresado END AS peso_devuelto,
+         (CASE WHEN c.monto_reembolsado IS NOT NULL THEN 'REEMBOLSO' ELSE 'CAMBIO' END)::public.resolucion_devolucion AS resolucion,
+         c.motivo_cambio AS motivo, c.precio_unitario_devuelto AS precio_unitario,
+         CASE WHEN c.monto_reembolsado IS NOT NULL THEN c.monto_reembolsado
+              ELSE round(c.cantidad_entregada * c.precio_unitario_entregado, 2) - c.saldo_resultante END AS valor_prorrateado,
+         c.id_producto_stock_ingresado, c.cantidad_stock_ingresado
+  FROM public.cambios_mercaderia c WHERE NOT c.con_renglones
+)
+SELECT count(*) AS comparados,
+       count(*) FILTER (WHERE (r.orden, r.id_producto, r.cantidad, r.es_bolsa_abierta, r.peso_devuelto, r.resolucion, r.motivo,
+                               r.precio_unitario, r.valor_prorrateado, r.id_producto_stock_ingresado, r.cantidad_stock_ingresado)
+                        IS DISTINCT FROM
+                        (e.orden, e.id_producto, e.cantidad, e.es_bolsa_abierta, e.peso_devuelto, e.resolucion, e.motivo,
+                         e.precio_unitario, e.valor_prorrateado, e.id_producto_stock_ingresado, e.cantidad_stock_ingresado)) AS diferencias
+FROM esperado_devuelto e
+JOIN public.renglones_devueltos r ON r.id_cambio = e.id_cambio AND r.orden = 1;
+
+WITH esperado_entregado AS (
+  SELECT c.id_cambio, 1 AS orden, c.id_producto_entregado AS id_producto, c.cantidad_entregada AS cantidad,
+         c.precio_unitario_entregado AS precio_unitario, c.costo_unitario_congelado_entregado AS costo_unitario_congelado,
+         round(c.cantidad_entregada * c.precio_unitario_entregado, 2) AS subtotal
+  FROM public.cambios_mercaderia c WHERE NOT c.con_renglones AND c.id_producto_entregado IS NOT NULL
+)
+SELECT count(*) AS comparados,
+       count(*) FILTER (WHERE (r.orden, r.id_producto, r.cantidad, r.precio_unitario, r.costo_unitario_congelado, r.subtotal)
+                        IS DISTINCT FROM
+                        (e.orden, e.id_producto, e.cantidad, e.precio_unitario, e.costo_unitario_congelado, e.subtotal)) AS diferencias
+FROM esperado_entregado e
+JOIN public.renglones_entregados r ON r.id_cambio = e.id_cambio AND r.orden = 1;
+```
+
+**Consulta B (sin ejecutar): nulabilidad, valores por defecto, CHECK y triggers reales de las dos tablas de renglones.** Confirma que el relleno cumple lo que exige la base (por ejemplo el `CHECK` de peso con bolsa abierta y los de cantidad y valor).
+```sql
+-- B1: columnas (nulabilidad y valor por defecto)
+SELECT table_name, column_name, data_type, is_nullable, column_default, character_maximum_length, numeric_precision, numeric_scale
+FROM information_schema.columns
+WHERE table_schema = 'public' AND table_name IN ('renglones_devueltos', 'renglones_entregados')
+ORDER BY table_name, ordinal_position;
+
+-- B2: CHECK (los NOT NULL también aparecen como CHECK en algunas versiones)
+SELECT tc.table_name, tc.constraint_name, cc.check_clause
+FROM information_schema.table_constraints tc
+JOIN information_schema.check_constraints cc
+  ON cc.constraint_schema = tc.constraint_schema AND cc.constraint_name = tc.constraint_name
+WHERE tc.table_schema = 'public' AND tc.constraint_type = 'CHECK'
+  AND tc.table_name IN ('renglones_devueltos', 'renglones_entregados')
+ORDER BY tc.table_name, tc.constraint_name;
+
+-- B3: triggers (también los de cambios_mercaderia, donde vive el que bloquea la anulación con renglones)
+SELECT event_object_table, trigger_name, event_manipulation, action_timing, action_statement
+FROM information_schema.triggers
+WHERE event_object_schema = 'public'
+  AND event_object_table IN ('renglones_devueltos', 'renglones_entregados', 'cambios_mercaderia')
+ORDER BY event_object_table, trigger_name, event_manipulation;
+```
+
+**Consulta C / el motivo de un cambio viejo sin motivo:** `renglones_devueltos.motivo` está declarada **nula** en `schema.prisma` ("nulo solo en las filas rellenadas desde cambios anteriores sin motivo") y el relleno inserta `c.motivo_cambio` tal cual (nulo si el cambio no lo tiene); los lectores ya lo admiten (`motivoCambio: string | null`). **Si B1 mostrara `motivo` como `NOT NULL`** (o un `CHECK` que exigiera largo mayor a 0), se reemplaza esa expresión por un texto fijo que cumpla los largos, por ejemplo `COALESCE(NULLIF(btrim(c.motivo_cambio), ''), 'Sin motivo registrado (cambio anterior)')`, y se la repite igual en la consulta A para que siga comparando lo mismo. Esa variante no se aplica por defecto: inventaría un dato que el cambio viejo nunca tuvo.
+
+## Verificación y deuda de #75
+- **Verificación hecha (sin base, sin servidor y sin `.env`):** `tsc --noEmit` en cada commit; comparación del SQL extraído contra el original de `develop` (`git show`, texto y valores idénticos); script en memoria con `tsx` (fuera del repo, con `DATABASE_URL` falsa y el cliente de Prisma reemplazado): **109 comprobaciones** de las funciones puras (tipo, sentido, `calcularMilesimasDevolvibles`), de los esquemas Zod (válidos e inválidos, fechas, página 0, enums, vacíos, repetidos, `fechaDesde` posterior a `fechaHasta`), de las sentencias que se piden (cantidad, orden, filtros como parámetros, sin bloqueos ni costos, mismo `WHERE` en página y total), de la forma de las respuestas (MIXTO, CAMBIO, REEMBOLSO con neto 0, sin renglones, bolsa abierta con granel, anulado, 404, guarda de arreglo), del controlador (400 y 404) y de las rutas viejas (409, `conRenglones: false`). Y la carga de `openapi.ts` con sus rutas nuevas.
+- **Producto que recibe el stock en el detalle (los dos `JOIN public.productos` son internos a propósito):** `renglones_devueltos.id_producto` e `id_producto_stock_ingresado` son `NOT NULL` en `prisma/schema.prisma` (líneas 423 y 340 para el relleno de `cambios_mercaderia`) y la FK es `Restrict`, así que ningún renglón puede quedar sin producto ni perder el producto; el relleno copia una columna `NOT NULL`. Un `LEFT JOIN` solo ocultaría un error de datos. El script en memoria lo comprueba leyendo `schema.prisma` (3 columnas `Int` sin `?`), que el SQL del detalle usa `JOIN` y no `LEFT JOIN`, y que un documento viejo rellenado (mismo producto como stock ingresado, motivo nulo) llega completo.
+- **Plan de prueba manual cuando Nahuel autorice leer la base (solo lectura):** (1) `SELECT count(*) FROM public.renglones_devueltos WHERE id_producto_stock_ingresado IS NULL` o `id_producto IS NULL`: esperado 0 (la consulta B1 confirma además la nulabilidad real de la columna); (2) `GET /api/devoluciones/:idCambio` de un documento viejo rellenado y de uno nuevo con bolsa abierta: ambos devuelven `productoStockIngresado` con id y nombre, y en la bolsa abierta `pesoDevuelto` con el granel; (3) el historial y el detalle responden el campo `vendedor` con `idUsuario` y `nombre`.
+- **No se probó contra la base ni por HTTP:** los tipos reales que devuelve cada columna (lección de INV-2: confirmar en la primera lectura que los ids y los conteos llegan como número, los NUMERIC como texto, `fecha_hora` como `timestamptz` y los `json_agg` como arreglo), el plan de las sentencias, los tiempos, el relleno y las consultas A y B, que requieren autorización escrita de Nahuel.
+- **Deuda:** la regla del sentido del saldo está en dos funciones (`determinarSentidoMovimiento` del alta y `derivarSentidoSaldoNeto`, que mira el cero primero) y la del tipo se reutiliza; el alta responde `SALIDA`, el vocabulario de los dos es el mismo. La paginación del historial usa dos sentencias; podría ser una (CTE con el total) para ahorrar el viaje de `BEGIN` y `COMMIT`. Los códigos `DEVOLUCION_CON_RENGLONES` y el uso de `CAMBIO_NO_ENCONTRADO` en este módulo no están en el enum del front. `GET /api/ventas/:id` importa de `devoluciones.repository.ts` (cruce entre módulos, como ya hace con cambios). No hay tests automáticos.
+
+## Para el SSOT e informe (#75)
+
+| Método y ruta | Roles | Éxito | Sentencias a la base |
+|---|---|---|---|
+| `GET /api/devoluciones` | VENDEDOR, GESTOR_COMERCIAL, GERENTE | 200 `{ exito, fechaHoraServidor, devoluciones[], paginacion }` | 2 (página con agregados y total), en una transacción de lectura |
+| `GET /api/devoluciones/:idCambio` | VENDEDOR, GESTOR_COMERCIAL, GERENTE | 200 `{ exito, fechaHoraServidor, devolucion }` | 1 |
+| `GET /api/ventas/:idVenta` | los mismos | sin cambios, más `cantidadDevolvible` por ítem | las mismas que antes |
+
+- **Texto propuesto para el SSOT** (no se agregó nada sin autorización de Nahuel): "Historial y detalle de devoluciones: se consultan los documentos de devolución (nuevos y anteriores) con su tipo (cambio, reembolso o mixto, deducido de los productos devueltos), los valores devuelto y entregado, el saldo neto y su sentido (ingreso, salida o sin movimiento, siempre según el saldo neto). El detalle muestra los productos devueltos y entregados sin costos. En una venta, cada producto muestra lo ya devuelto y lo que todavía se puede devolver."
 
 # Criterio sobre el SSOT
 - La fuente de verdad es `../petflow-workspace/SSOT.md`, pero no es una biblia: puede faltar algo o estar desactualizado. Se respeta salvo que Nahuel indique lo contrario.

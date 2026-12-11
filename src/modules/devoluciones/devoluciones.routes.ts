@@ -1,6 +1,10 @@
 import { Router } from "express";
 import { requerirRol } from "../auth/auth.middleware.js";
-import { postRegistrarDevolucion } from "./devoluciones.controller.js";
+import {
+  getConsultarDevolucion,
+  getConsultarHistorialDevoluciones,
+  postRegistrarDevolucion,
+} from "./devoluciones.controller.js";
 
 // --- RUTAS ---
 
@@ -9,3 +13,9 @@ export const devolucionesRouter = Router();
 
 // POST /api/devoluciones: registrar una devolucion con renglones devueltos (cambio o reembolso) y entregados. Mismos roles que el cambio y el reembolso; exige caja abierta (CUB 1.4)
 devolucionesRouter.post("/", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), postRegistrarDevolucion);
+
+// GET /api/devoluciones: historial paginado con filtros (fecha, venta, estado, tipo). Mismos roles que el historial de cambios; no exige caja abierta
+devolucionesRouter.get("/", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), getConsultarHistorialDevoluciones);
+
+// GET /api/devoluciones/:idCambio: detalle de una devolucion con sus renglones devueltos y entregados. No exige caja abierta
+devolucionesRouter.get("/:idCambio", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), getConsultarDevolucion);

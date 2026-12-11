@@ -6,7 +6,12 @@ import type {
   VentaParaReembolso,
 } from "../cambios-mercaderia/cambios-mercaderia.types.js";
 import type { FormatoVenta } from "../inventario/inventario.types.js";
-import type { registrarDevolucionSchema, renglonDevueltoSchema } from "./devoluciones.schemas.js";
+import type {
+  consultarDevolucionSchema,
+  consultarHistorialDevolucionesSchema,
+  registrarDevolucionSchema,
+  renglonDevueltoSchema,
+} from "./devoluciones.schemas.js";
 
 // --- TIPOS DE ENTRADA ---
 
@@ -268,4 +273,151 @@ export type RegistrarDevolucionResponse = {
   mensaje: string;
   fechaHoraServidor: string;
   devolucion: DevolucionDetalle;
+};
+
+// --- CONSULTA: ENTRADA Y FILTRO ---
+
+/** Query validada de `GET /api/devoluciones`, inferida del esquema Zod (con los valores por defecto ya aplicados). */
+export type ConsultarHistorialDevolucionesInput = z.infer<typeof consultarHistorialDevolucionesSchema>;
+
+/** Parametro de ruta validado de `GET /api/devoluciones/:idCambio`. */
+export type ConsultarDevolucionInput = z.infer<typeof consultarDevolucionSchema>;
+
+/** Estado de un documento: el enum de `cambios_mercaderia`. */
+export type EstadoDevolucion = "ACTIVO" | "ANULADO";
+
+/**
+ * Filtro del historial ya traducido para el repositorio: las fechas son instantes y solo figuran los filtros presentes.
+ * La fecha final es exclusiva (00:00 del dia siguiente, hora de Argentina) para que el dia indicado entre completo.
+ */
+export type FiltroHistorialDevoluciones = {
+  fechaDesdeInclusiva?: Date;
+  fechaHastaExclusiva?: Date;
+  idVenta?: number;
+  estado?: EstadoDevolucion;
+  tipo?: TipoDevolucion;
+};
+
+// --- CONSULTA: LECTURA DEL HISTORIAL ---
+
+/** Una fila del historial tal como la entrega el repositorio: importes exactos y los dos indicadores del tipo. */
+export type FilaHistorialDevolucion = {
+  idCambio: number;
+  fechaHora: Date;
+  estado: EstadoDevolucion;
+  idVentaOriginal: number | null;
+  numeroComprobanteVentaOriginal: string | null;
+  cantidadRenglonesDevueltos: number;
+  cantidadRenglonesEntregados: number;
+  /** Hay al menos un renglon devuelto con resolucion CAMBIO. */
+  hayRenglonCambio: boolean;
+  /** Hay al menos un renglon devuelto con resolucion REEMBOLSO. */
+  hayRenglonReembolso: boolean;
+  /** Suma de `valor_prorrateado` de los renglones devueltos (hecha en SQL). */
+  valorDevueltoTotal: Decimal;
+  /** Suma de `subtotal` de los renglones entregados (hecha en SQL). */
+  valorEntregadoTotal: Decimal;
+  /** Entregado - devuelto, con signo. En un documento anterior se deriva de las columnas del modelo viejo. */
+  saldoNeto: Decimal;
+  medioPago: { idMedioPago: number; nombre: string } | null;
+  /** Quien registro el documento (`cambios_mercaderia.id_usuario`). */
+  vendedor: { idUsuario: number; nombre: string };
+};
+
+/** Pagina del historial y el total de documentos que cumplen el filtro. */
+export type PaginaHistorialDevoluciones = {
+  filas: FilaHistorialDevolucion[];
+  totalRegistros: number;
+};
+
+// --- CONSULTA: LECTURA DEL DETALLE ---
+
+/** Renglon devuelto tal como lo lee la consulta del detalle (los importes ya son Decimal exacto). */
+export type RenglonDevueltoConsultado = RenglonDevueltoLeido;
+
+/** Renglon entregado tal como lo lee la consulta del detalle. No incluye el costo congelado: nunca sale de la base. */
+export type RenglonEntregadoConsultado = RenglonEntregadoLeido;
+
+/** Documento completo para la consulta del detalle; sirve igual para documentos nuevos y para los anteriores. */
+export type DevolucionConsultadaLeida = {
+  idCambio: number;
+  fechaHora: Date;
+  estado: EstadoDevolucion;
+  idCaja: number;
+  /** Entregado - devuelto, con signo; derivado de las columnas del modelo viejo si el documento es anterior. */
+  saldoNeto: Decimal;
+  ventaOriginal: { idVenta: number; numeroComprobante: string | null } | null;
+  medioPago: { idMedioPago: number; nombre: string } | null;
+  montoRecibido: Decimal | null;
+  vuelto: Decimal | null;
+  vendedor: { idUsuario: number; nombre: string };
+  /** Solo hay auditoria completa en un documento anulado despues de registrarla; en cualquier otro caso es nula. */
+  anulacion: { fechaHora: Date; usuario: { idUsuario: number; nombre: string }; motivo: string } | null;
+  renglonesDevueltos: RenglonDevueltoConsultado[];
+  renglonesEntregados: RenglonEntregadoConsultado[];
+};
+
+// --- CONSULTA: RESPUESTA HTTP ---
+
+/** Una fila del historial en la respuesta. Importes como texto con 2 decimales. */
+export type DevolucionHistorial = {
+  idCambio: number;
+  fechaHora: string;
+  estado: EstadoDevolucion;
+  idVentaOriginal: number | null;
+  numeroComprobanteVentaOriginal: string | null;
+  /** Derivado de las resoluciones de los renglones devueltos; nulo si el documento todavia no tiene renglones (falta el relleno). */
+  tipo: TipoDevolucion | null;
+  cantidadRenglonesDevueltos: number;
+  cantidadRenglonesEntregados: number;
+  valorDevueltoTotal: string;
+  valorEntregadoTotal: string;
+  /** Entregado - devuelto, con signo. */
+  saldoNeto: string;
+  /** Sale siempre de `saldoNeto`: nunca de `monto_reembolsado` ni de `saldo_resultante`. */
+  sentidoSaldoNeto: SentidoMovimientoCaja;
+  medioPago: { idMedioPago: number; nombre: string } | null;
+  /** Quien registro el documento: el mismo nombre de campo que en el detalle y en el alta. */
+  vendedor: { idUsuario: number; nombre: string };
+};
+
+/** Respuesta 200 de `GET /api/devoluciones`. */
+export type ConsultarHistorialDevolucionesResponse = {
+  exito: true;
+  fechaHoraServidor: string;
+  devoluciones: DevolucionHistorial[];
+  paginacion: {
+    pagina: number;
+    cantidadPorPagina: number;
+    totalRegistros: number;
+    totalPaginas: number;
+  };
+};
+
+/** Documento de la respuesta del detalle. */
+export type DevolucionConsultada = {
+  idCambio: number;
+  fechaHora: string;
+  estado: EstadoDevolucion;
+  tipo: TipoDevolucion | null;
+  ventaOriginal: { idVenta: number; numeroComprobante: string | null } | null;
+  valorDevueltoTotal: string;
+  valorEntregadoTotal: string;
+  saldoNeto: string;
+  sentidoSaldoNeto: SentidoMovimientoCaja;
+  medioPago: { idMedioPago: number; nombre: string } | null;
+  montoRecibido: string | null;
+  vuelto: string | null;
+  idCaja: number;
+  vendedor: { idUsuario: number; nombre: string };
+  anulacion: { fechaHora: string; usuario: { idUsuario: number; nombre: string }; motivo: string } | null;
+  renglonesDevueltos: RenglonDevueltoRespuesta[];
+  renglonesEntregados: RenglonEntregadoRespuesta[];
+};
+
+/** Respuesta 200 de `GET /api/devoluciones/:idCambio`. */
+export type ConsultarDevolucionResponse = {
+  exito: true;
+  fechaHoraServidor: string;
+  devolucion: DevolucionConsultada;
 };

@@ -2,8 +2,12 @@ import type { Request, Response } from "express";
 import type { SesionAutenticada } from "../auth/auth.types.js";
 import { esErrorNegocio } from "../ventas/ventas.errors.js";
 import { esErrorNegocioDevolucion } from "./devoluciones.errors.js";
-import { registrarDevolucionSchema } from "./devoluciones.schemas.js";
-import { registrarDevolucion } from "./devoluciones.service.js";
+import {
+  consultarDevolucionSchema,
+  consultarHistorialDevolucionesSchema,
+  registrarDevolucionSchema,
+} from "./devoluciones.schemas.js";
+import { consultarDevolucion, consultarHistorialDevoluciones, registrarDevolucion } from "./devoluciones.service.js";
 
 // --- FUNCIONES AUXILIARES ---
 
@@ -80,6 +84,57 @@ export async function postRegistrarDevolucion(req: Request, res: Response): Prom
   } catch (errorCapturado) {
     // Los errores de negocio (objetos puros) se traducen a su codigo HTTP;
     // cualquier otro valor (BD caida, bug) no pasa la guarda y sube a Express
+    if (responderErrorNegocio(res, errorCapturado)) {
+      return;
+    }
+    throw errorCapturado;
+  }
+}
+
+/**
+ * Handler de `GET /api/devoluciones`: historial paginado de devoluciones con filtros opcionales.
+ * Valida la query y delega en el service. No contiene reglas de negocio ni exige caja abierta.
+ * La sesion validada (cualquier rol permitido) la exige `requerirRol` en la ruta, no este handler.
+ * Respuestas: 200 con la pagina (vacia si esta fuera de rango); 400 con detalle por parametro y `codigo` si la query es invalida.
+ */
+export async function getConsultarHistorialDevoluciones(req: Request, res: Response): Promise<void> {
+  // Los query params llegan siempre como texto: el esquema los convierte de forma estricta
+  const parseo = consultarHistorialDevolucionesSchema.safeParse(req.query);
+  if (!parseo.success) {
+    res.status(400).json(construirRespuestaValidacion("Parámetros de consulta inválidos", parseo.error.issues));
+    return;
+  }
+
+  try {
+    const resultado = await consultarHistorialDevoluciones(parseo.data);
+    res.status(200).json(resultado);
+  } catch (errorCapturado) {
+    // Los errores de negocio (objetos puros) se traducen; cualquier otro valor sube a Express
+    if (responderErrorNegocio(res, errorCapturado)) {
+      return;
+    }
+    throw errorCapturado;
+  }
+}
+
+/**
+ * Handler de `GET /api/devoluciones/:idCambio`: detalle de una devolucion con sus renglones.
+ * Valida el parametro y delega en el service. No contiene reglas de negocio ni exige caja abierta.
+ * La sesion validada (cualquier rol permitido) la exige `requerirRol` en la ruta, no este handler.
+ * Respuestas: 200 con el documento; 400 con `codigo` si `idCambio` no es un entero valido; 404 `CAMBIO_NO_ENCONTRADO` si no existe.
+ */
+export async function getConsultarDevolucion(req: Request, res: Response): Promise<void> {
+  // Los parametros de ruta llegan siempre como texto: el esquema los convierte de forma estricta
+  const parseo = consultarDevolucionSchema.safeParse(req.params);
+  if (!parseo.success) {
+    res.status(400).json(construirRespuestaValidacion("Parámetros de consulta inválidos", parseo.error.issues));
+    return;
+  }
+
+  try {
+    const resultado = await consultarDevolucion(parseo.data);
+    res.status(200).json(resultado);
+  } catch (errorCapturado) {
     if (responderErrorNegocio(res, errorCapturado)) {
       return;
     }
