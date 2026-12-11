@@ -315,7 +315,24 @@ async function leerVentaParaDevolucion(
  * Un documento ANULADO no cuenta: al anularse vuelve a quedar disponible lo que habia devuelto.
  */
 async function leerDevueltoPrevio(transaccion: ClienteTransaccion, idVenta: number): Promise<DevueltoPrevio[]> {
-  const filas = await transaccion.$queryRaw<FilaDevueltoPrevio[]>(Prisma.sql`
+  const filas = await transaccion.$queryRaw<FilaDevueltoPrevio[]>(construirSqlDevueltoPrevio(idVenta));
+  return filas.map((fila) => ({
+    idProducto: Number(fila.id_producto),
+    cantidad: aDecimal(fila.cantidad),
+    valor: aDecimal(fila.valor),
+  }));
+}
+
+/**
+ * Arma la sentencia de lo ya devuelto de una venta por documentos ACTIVOS: una fila por renglon (documentos nuevos) o por
+ * cambio anterior (filas del modelo anterior), con `id_producto`, `cantidad` y `valor` como texto exacto.
+ * Es la unica definicion de ese criterio: la usan el alta de devoluciones (`leerDevueltoPrevio`) y el detalle de una venta
+ * (`cantidadYaDevuelta` y `cantidadDevolvible`), para que no diverjan. Devuelve la sentencia sin ejecutarla: cada
+ * llamador la corre con su propio cliente (transaccion del alta o lote de solo lectura). No lleva clausulas de bloqueo.
+ * @param idVenta Id de la venta de origen.
+ */
+export function construirSqlDevueltoPrevio(idVenta: number): Prisma.Sql {
+  return Prisma.sql`
     SELECT r.id_producto, r.cantidad::text AS cantidad, r.valor_prorrateado::text AS valor
     FROM public.renglones_devueltos r
     JOIN public.cambios_mercaderia c ON c.id_cambio = r.id_cambio
@@ -333,12 +350,7 @@ async function leerDevueltoPrevio(transaccion: ClienteTransaccion, idVenta: numb
     WHERE c.id_venta_original = ${idVenta}
       AND c.estado = 'ACTIVO'
       AND NOT c.con_renglones
-  `);
-  return filas.map((fila) => ({
-    idProducto: Number(fila.id_producto),
-    cantidad: aDecimal(fila.cantidad),
-    valor: aDecimal(fila.valor),
-  }));
+  `;
 }
 
 /**
