@@ -4167,7 +4167,7 @@ export const openapiDocument = {
         security: [{ bearerAuth: [] }],
         summary: "Anular una devolución con renglones y revertir su stock",
         description:
-          "Anula una devolución `ACTIVA` creada por `POST /api/devoluciones`, dentro de una ventana de 15 minutos contada desde su `fechaHora` " +
+          "Anula una devolución en estado `ACTIVO` creada por `POST /api/devoluciones`, dentro de una ventana de 15 minutos contada desde su `fechaHora` " +
           "(el instante exacto del límite todavía permite anular); el reloj es el del servidor, tomado una sola vez por operación. " +
           "Es una baja lógica: el documento pasa a `ANULADO` y no se borra ni se edita ningún renglón, precio ni cantidad. " +
           "**Stock:** en la misma transacción se revierte, producto por producto, exactamente lo que hizo el alta, calculado desde los renglones guardados: " +

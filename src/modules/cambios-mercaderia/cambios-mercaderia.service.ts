@@ -928,7 +928,7 @@ export function evaluarAnulacionCambio(
 
   // La ventana corre desde la fecha y hora del cambio.
   // ATENCIÓN: es la misma regla que expone `calcularLimiteModificacionCambio` al front (`fechaHoraLimiteModificacion`).
-  // Si cambia una, hay que cambiar la otra.
+  // Si cambia una, hay que cambiar la otra. La repite `evaluarAnulacionDevolucion` y la reutilizan los lectores de devoluciones.
   const limiteVentana = calcularLimiteVentana(ahora);
   if (cambio.fechaHora < limiteVentana) {
     throw crearErrorPlazoVencidoCambio(LIMITE_MINUTOS_ANULACION);

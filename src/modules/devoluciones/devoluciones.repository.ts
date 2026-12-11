@@ -86,7 +86,8 @@ type FilaMedioCajaYUsuario = {
 const ESPERA_MAXIMA_TRANSACCION_DEVOLUCION_MS = 10_000;
 
 /**
- * Limites de la transaccion del alta. El tiempo total es el de las transacciones que compiten por la fila de una venta
+ * Limites de la transaccion, compartidos por el alta y la anulacion. El tiempo total es el de las transacciones que compiten
+ * por la fila de una venta (el alta) o por la del documento y las de los productos (la anulacion)
  * (`TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS`): el que espera el bloqueo gasta su propio tiempo.
  */
 const LIMITES_TRANSACCION_DEVOLUCION = {
