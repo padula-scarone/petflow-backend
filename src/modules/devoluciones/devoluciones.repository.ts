@@ -1161,7 +1161,8 @@ type FilaStockDeProducto = { id_producto: number; nombre: string; stock_fisico: 
  * @returns El documento releido (el mismo detalle de la consulta, ya ANULADO y con su anulacion completa).
  * @throws {ErrorNegocioDevolucion} Las de la evaluacion (404, 409, 403, 409), el stock que no alcanza para revertir (409), una
  * anulacion simultanea que gano antes (409) o la espera vencida (409). Se lanza como objeto puro, no como Error.
- * @throws {ErrorNegocio} Usuario inexistente (404) o inactivo (400), como en el alta.
+ * @throws {ErrorNegocio} Con el documento existente: usuario inexistente (404) o inactivo (400), igual que en el alta.
+ * Con el documento inexistente no se valida el usuario y manda el 404 del documento.
  */
 export async function anularDevolucionAtomica(
   input: AnularDevolucionInput,
@@ -1172,7 +1173,8 @@ export async function anularDevolucionAtomica(
     return await prisma.$transaction(async (transaccion) => {
       // --- BLOQUEO, LECTURA Y EVALUACION ---
       const lectura = await bloquearYLeerDocumentoAnulable(transaccion, input.idCambio, input.idUsuario);
-      // Mismo control y mismos errores que el alta. Sin documento no hay fila que traiga el estado del usuario: ahi manda el 404
+      // Con documento existente: usuario inexistente da 404 e inactivo da 400, igual que en el alta.
+      // Sin documento no hay fila que traiga el estado del usuario, asi que no se valida y manda el 404 del documento
       if (lectura.documento !== null) {
         validarUsuarioActivo(input.idUsuario, lectura.estadoUsuario);
       }
