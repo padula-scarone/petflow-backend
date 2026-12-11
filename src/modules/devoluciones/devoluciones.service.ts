@@ -1,5 +1,6 @@
 import { Decimal } from "../../shared/decimal.js";
 import { crearErrorCambioNoEncontrado } from "../cambios-mercaderia/cambios-mercaderia.errors.js";
+import { calcularLimiteModificacionCambio } from "../cambios-mercaderia/cambios-mercaderia.service.js";
 import {
   calcularDesplazamiento,
   calcularInicioDiaArgentina,
@@ -39,6 +40,7 @@ import type {
   DevolucionDetalle,
   DevolucionDetalleLeida,
   DevolucionHistorial,
+  EstadoDevolucion,
   FilaHistorialDevolucion,
   FiltroHistorialDevoluciones,
   RegistrarDevolucionInput,
@@ -234,6 +236,7 @@ function convertirFilaHistorial(fila: FilaHistorialDevolucion): DevolucionHistor
     idCambio: fila.idCambio,
     fechaHora: fila.fechaHora.toISOString(),
     estado: fila.estado,
+    fechaHoraLimiteModificacion: construirLimiteModificacion(fila.fechaHora, fila.estado),
     idVentaOriginal: fila.idVentaOriginal,
     numeroComprobanteVentaOriginal: fila.numeroComprobanteVentaOriginal,
     tipo: derivarTipoDevolucion(fila.hayRenglonCambio, fila.hayRenglonReembolso),
@@ -246,6 +249,20 @@ function convertirFilaHistorial(fila: FilaHistorialDevolucion): DevolucionHistor
     medioPago: fila.medioPago,
     vendedor: fila.vendedor,
   };
+}
+
+/**
+ * Calcula el `fechaHoraLimiteModificacion` de un documento para los lectores: hasta cuando se puede anular, en ISO 8601.
+ * Delega en `calcularLimiteModificacionCambio` (cambios-mercaderia), la unica definicion de la regla (`fechaHora` mas
+ * `LIMITE_MINUTOS_ANULACION`; el limite exacto todavia permite anular). Se calcula en memoria con lo que el lector ya trae:
+ * no suma ninguna consulta.
+ * @param fechaHora Fecha y hora del documento.
+ * @param estado Estado del documento.
+ * @returns El instante limite en ISO 8601, o `null` si el documento esta ANULADO (ya no tiene plazo).
+ */
+function construirLimiteModificacion(fechaHora: Date, estado: EstadoDevolucion): string | null {
+  const limite = calcularLimiteModificacionCambio(fechaHora, estado);
+  return limite === null ? null : limite.toISOString();
 }
 
 /**
@@ -327,6 +344,7 @@ export function construirRespuestaDetalleDevolucion(documento: DevolucionConsult
     idCambio: documento.idCambio,
     fechaHora: documento.fechaHora.toISOString(),
     estado: documento.estado,
+    fechaHoraLimiteModificacion: construirLimiteModificacion(documento.fechaHora, documento.estado),
     tipo: derivarTipoDevolucion(
       documento.renglonesDevueltos.some((renglon) => renglon.resolucion === "CAMBIO"),
       documento.renglonesDevueltos.some((renglon) => renglon.resolucion === "REEMBOLSO"),

@@ -366,6 +366,8 @@ export type DevolucionHistorial = {
   idCambio: number;
   fechaHora: string;
   estado: EstadoDevolucion;
+  /** Hasta cuando se puede anular: `fechaHora` mas el plazo de anulacion (ISO 8601); nulo si el documento esta ANULADO. */
+  fechaHoraLimiteModificacion: string | null;
   idVentaOriginal: number | null;
   numeroComprobanteVentaOriginal: string | null;
   /** Derivado de las resoluciones de los renglones devueltos; nulo si el documento todavia no tiene renglones (falta el relleno). */
@@ -401,6 +403,8 @@ export type DevolucionConsultada = {
   idCambio: number;
   fechaHora: string;
   estado: EstadoDevolucion;
+  /** Hasta cuando se puede anular: `fechaHora` mas el plazo de anulacion (ISO 8601); nulo si el documento esta ANULADO. */
+  fechaHoraLimiteModificacion: string | null;
   tipo: TipoDevolucion | null;
   ventaOriginal: { idVenta: number; numeroComprobante: string | null } | null;
   valorDevueltoTotal: string;
