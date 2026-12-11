@@ -320,7 +320,8 @@ export type FilaHistorialDevolucion = {
   /** Entregado - devuelto, con signo. En un documento anterior se deriva de las columnas del modelo viejo. */
   saldoNeto: Decimal;
   medioPago: { idMedioPago: number; nombre: string } | null;
-  usuario: { idUsuario: number; nombre: string };
+  /** Quien registro el documento (`cambios_mercaderia.id_usuario`). */
+  vendedor: { idUsuario: number; nombre: string };
 };
 
 /** Pagina del historial y el total de documentos que cumplen el filtro. */
@@ -376,7 +377,8 @@ export type DevolucionHistorial = {
   /** Sale siempre de `saldoNeto`: nunca de `monto_reembolsado` ni de `saldo_resultante`. */
   sentidoSaldoNeto: SentidoMovimientoCaja;
   medioPago: { idMedioPago: number; nombre: string } | null;
-  usuario: { idUsuario: number; nombre: string };
+  /** Quien registro el documento: el mismo nombre de campo que en el detalle y en el alta. */
+  vendedor: { idUsuario: number; nombre: string };
 };
 
 /** Respuesta 200 de `GET /api/devoluciones`. */

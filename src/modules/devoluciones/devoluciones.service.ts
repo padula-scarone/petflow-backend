@@ -220,7 +220,7 @@ function convertirFilaHistorial(fila: FilaHistorialDevolucion): DevolucionHistor
     saldoNeto: formatearImporte(fila.saldoNeto),
     sentidoSaldoNeto: derivarSentidoSaldoNeto(fila.saldoNeto),
     medioPago: fila.medioPago,
-    usuario: fila.usuario,
+    vendedor: fila.vendedor,
   };
 }
 

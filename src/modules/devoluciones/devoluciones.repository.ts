@@ -850,7 +850,7 @@ export async function buscarHistorialDevoluciones(
         fila.id_medio_pago === null || fila.nombre_medio_pago === null
           ? null
           : { idMedioPago: Number(fila.id_medio_pago), nombre: fila.nombre_medio_pago },
-      usuario: { idUsuario: Number(fila.id_usuario), nombre: fila.nombre_usuario },
+      vendedor: { idUsuario: Number(fila.id_usuario), nombre: fila.nombre_usuario },
     })),
     totalRegistros: Number(totales[0]?.total ?? 0),
   };
@@ -938,6 +938,10 @@ function exigirArreglo<Elemento>(valor: unknown, columna: string): Elemento[] {
  * Sirve igual para los documentos nuevos y para los anteriores (estos ultimos por sus renglones rellenados).
  * Todo importe y cantidad dentro del JSON va con `::text` (un numero JSON pasaria por coma flotante). La sentencia NO
  * nombra `costo_unitario_congelado`: el costo no sale de la base, asi que el VENDEDOR nunca lo ve.
+ * Los dos `JOIN` a `productos` de los renglones devueltos (el producto y el que recibio el stock) son internos a proposito:
+ * `renglones_devueltos.id_producto` e `id_producto_stock_ingresado` son `NOT NULL` con clave foranea `ON DELETE RESTRICT`
+ * (`schema.prisma`, modelo `RenglonDevuelto`), y el relleno copia `cambios_mercaderia.id_producto_stock_ingresado`, que tambien
+ * es `NOT NULL`. Un renglon no puede quedar sin producto, asi que ningun `JOIN` interno lo hace desaparecer del detalle.
  * @returns El documento, o `null` si no existe (el service decide el 404).
  * @throws Los errores de Prisma, o un `Error` si una columna JSON no llega como arreglo (500).
  */
