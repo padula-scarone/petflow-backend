@@ -863,6 +863,9 @@ function convertirEstado(texto: string): EstadoDevolucion {
 
 // --- CONSULTA DE DETALLE ---
 
+/** Lo unico que necesita la lectura del detalle de un cliente: correr SQL crudo. Lo cumplen el cliente global y el de una transaccion. */
+type ClienteConsultaDetalle = Pick<typeof prisma, "$queryRaw">;
+
 /** Renglon devuelto dentro del JSON de la sentencia del detalle: todo importe y cantidad viaja como texto. */
 type JsonRenglonDevuelto = {
   orden: number;
@@ -942,11 +945,18 @@ function exigirArreglo<Elemento>(valor: unknown, columna: string): Elemento[] {
  * `renglones_devueltos.id_producto` e `id_producto_stock_ingresado` son `NOT NULL` con clave foranea `ON DELETE RESTRICT`
  * (`schema.prisma`, modelo `RenglonDevuelto`), y el relleno copia `cambios_mercaderia.id_producto_stock_ingresado`, que tambien
  * es `NOT NULL`. Un renglon no puede quedar sin producto, asi que ningun `JOIN` interno lo hace desaparecer del detalle.
+ * Recibe el cliente para poder correr dentro de una transaccion (la relectura de la anulacion ve lo que acaba de escribir);
+ * sin cliente usa el de Prisma, que es lo que hace el detalle de solo lectura.
+ * @param idCambio Id del documento.
+ * @param cliente Cliente de consulta: el global (por omision) o el de una transaccion interactiva.
  * @returns El documento, o `null` si no existe (el service decide el 404).
  * @throws Los errores de Prisma, o un `Error` si una columna JSON no llega como arreglo (500).
  */
-export async function buscarDetalleDevolucion(idCambio: number): Promise<DevolucionConsultadaLeida | null> {
-  const filas = await prisma.$queryRaw<FilaSqlDetalleDevolucion[]>(Prisma.sql`
+export async function buscarDetalleDevolucion(
+  idCambio: number,
+  cliente: ClienteConsultaDetalle = prisma,
+): Promise<DevolucionConsultadaLeida | null> {
+  const filas = await cliente.$queryRaw<FilaSqlDetalleDevolucion[]>(Prisma.sql`
     SELECT c.id_cambio,
            to_char(c.fecha_hora AT TIME ZONE 'UTC', ${FORMATO_INSTANTE_UTC}) AS fecha_hora_texto,
            c.estado::text AS estado,

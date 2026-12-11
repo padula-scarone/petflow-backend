@@ -12,6 +12,8 @@ import type {
   ConsultarDevolucionResponse,
   ConsultarHistorialDevolucionesInput,
   ConsultarHistorialDevolucionesResponse,
+  DevolucionConsultada,
+  DevolucionConsultadaLeida,
   DevolucionDetalle,
   DevolucionDetalleLeida,
   DevolucionHistorial,
@@ -276,6 +278,20 @@ export async function consultarDevolucion(consulta: ConsultarDevolucionInput): P
     throw crearErrorCambioNoEncontrado(consulta.idCambio);
   }
 
+  return {
+    exito: true,
+    fechaHoraServidor: new Date().toISOString(),
+    devolucion: construirRespuestaDetalleDevolucion(documento),
+  };
+}
+
+/**
+ * Arma el documento de la respuesta del detalle a partir de lo leido. Es el unico ensamblado de esta forma: lo usan el
+ * detalle (`GET /api/devoluciones/:idCambio`) y la anulacion, que responde con el mismo documento ya ANULADO.
+ * Los totales salen de sumar los renglones guardados, con Decimal exacto.
+ * @param documento Documento tal como lo entrega la lectura del detalle.
+ */
+export function construirRespuestaDetalleDevolucion(documento: DevolucionConsultadaLeida): DevolucionConsultada {
   const valorDevueltoTotal = documento.renglonesDevueltos.reduce(
     (suma, renglon) => suma.plus(renglon.valorProrrateado),
     new Decimal(0),
@@ -286,37 +302,33 @@ export async function consultarDevolucion(consulta: ConsultarDevolucionInput): P
   );
 
   return {
-    exito: true,
-    fechaHoraServidor: new Date().toISOString(),
-    devolucion: {
-      idCambio: documento.idCambio,
-      fechaHora: documento.fechaHora.toISOString(),
-      estado: documento.estado,
-      tipo: derivarTipoDevolucion(
-        documento.renglonesDevueltos.some((renglon) => renglon.resolucion === "CAMBIO"),
-        documento.renglonesDevueltos.some((renglon) => renglon.resolucion === "REEMBOLSO"),
-      ),
-      ventaOriginal: documento.ventaOriginal,
-      valorDevueltoTotal: formatearImporte(valorDevueltoTotal),
-      valorEntregadoTotal: formatearImporte(valorEntregadoTotal),
-      saldoNeto: formatearImporte(documento.saldoNeto),
-      sentidoSaldoNeto: derivarSentidoSaldoNeto(documento.saldoNeto),
-      medioPago: documento.medioPago,
-      montoRecibido: documento.montoRecibido === null ? null : formatearImporte(documento.montoRecibido),
-      vuelto: documento.vuelto === null ? null : formatearImporte(documento.vuelto),
-      idCaja: documento.idCaja,
-      vendedor: documento.vendedor,
-      anulacion:
-        documento.anulacion === null
-          ? null
-          : {
-              fechaHora: documento.anulacion.fechaHora.toISOString(),
-              usuario: documento.anulacion.usuario,
-              motivo: documento.anulacion.motivo,
-            },
-      renglonesDevueltos: documento.renglonesDevueltos.map(convertirRenglonDevuelto),
-      renglonesEntregados: documento.renglonesEntregados.map(convertirRenglonEntregado),
-    },
+    idCambio: documento.idCambio,
+    fechaHora: documento.fechaHora.toISOString(),
+    estado: documento.estado,
+    tipo: derivarTipoDevolucion(
+      documento.renglonesDevueltos.some((renglon) => renglon.resolucion === "CAMBIO"),
+      documento.renglonesDevueltos.some((renglon) => renglon.resolucion === "REEMBOLSO"),
+    ),
+    ventaOriginal: documento.ventaOriginal,
+    valorDevueltoTotal: formatearImporte(valorDevueltoTotal),
+    valorEntregadoTotal: formatearImporte(valorEntregadoTotal),
+    saldoNeto: formatearImporte(documento.saldoNeto),
+    sentidoSaldoNeto: derivarSentidoSaldoNeto(documento.saldoNeto),
+    medioPago: documento.medioPago,
+    montoRecibido: documento.montoRecibido === null ? null : formatearImporte(documento.montoRecibido),
+    vuelto: documento.vuelto === null ? null : formatearImporte(documento.vuelto),
+    idCaja: documento.idCaja,
+    vendedor: documento.vendedor,
+    anulacion:
+      documento.anulacion === null
+        ? null
+        : {
+            fechaHora: documento.anulacion.fechaHora.toISOString(),
+            usuario: documento.anulacion.usuario,
+            motivo: documento.anulacion.motivo,
+          },
+    renglonesDevueltos: documento.renglonesDevueltos.map(convertirRenglonDevuelto),
+    renglonesEntregados: documento.renglonesEntregados.map(convertirRenglonEntregado),
   };
 }
 
