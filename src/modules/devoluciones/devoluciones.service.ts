@@ -1,19 +1,41 @@
 import { Decimal } from "../../shared/decimal.js";
 import { crearErrorCambioNoEncontrado } from "../cambios-mercaderia/cambios-mercaderia.errors.js";
-import { calcularInicioDiaArgentina, calcularDesplazamiento, calcularTotalPaginas } from "../ventas/ventas.service.js";
-import { calcularDevolucion, determinarTipoDevolucion } from "./devoluciones.calculo.js";
 import {
+  calcularDesplazamiento,
+  calcularInicioDiaArgentina,
+  calcularLimiteVentana,
+  calcularTotalPaginas,
+  LIMITE_MINUTOS_ANULACION,
+} from "../ventas/ventas.service.js";
+import {
+  calcularDevolucion,
+  calcularReversionDeStock,
+  determinarTipoDevolucion,
+  verificarStockParaRevertir,
+} from "./devoluciones.calculo.js";
+import {
+  crearErrorDevolucionSinRenglones,
+  crearErrorDevolucionYaAnulada,
+  crearErrorPlazoVencidoDevolucion,
+  crearErrorSinCajaParaAnularDevolucion,
+} from "./devoluciones.errors.js";
+import {
+  anularDevolucionAtomica,
   buscarDetalleDevolucion,
   buscarHistorialDevoluciones,
   registrarDevolucionAtomica,
 } from "./devoluciones.repository.js";
 import type {
+  AnularDevolucionInput,
+  AnularDevolucionResponse,
   ConsultarDevolucionInput,
   ConsultarDevolucionResponse,
   ConsultarHistorialDevolucionesInput,
   ConsultarHistorialDevolucionesResponse,
   DevolucionConsultada,
+  DevolucionAnulable,
   DevolucionConsultadaLeida,
+  DecisionAnulacionDevolucion,
   DevolucionDetalle,
   DevolucionDetalleLeida,
   DevolucionHistorial,
@@ -384,4 +406,103 @@ function formatearImporte(importe: Decimal): string {
  */
 function formatearCantidad(cantidad: Decimal): string {
   return cantidad.toFixed(3);
+}
+
+// --- ANULACION: ORQUESTACION ---
+
+/**
+ * Anula una devolucion con renglones: evalua las reglas puras y persiste el cambio de estado y la reversion del stock en una
+ * unica transaccion. Anular una devolucion es una baja logica: no se escribe ningun contramovimiento de caja ni de stock
+ * (el saldo deja de contar por el estado y no hay movimientos de stock, igual que en el alta).
+ * La evaluacion se inyecta al repositorio como funcion para que corra dentro de la transaccion, con el documento y la caja
+ * leidos en ese mismo momento y con el reloj tomado en ese instante. El repositorio relee el documento ya anulado dentro de
+ * la misma transaccion, asi que lo que se devuelve es lo que quedo guardado.
+ * @param input Parametro de ruta y motivo ya validados por Zod, mas el usuario del token.
+ * @returns El documento anulado, con la misma forma que el detalle, y la hora del servidor.
+ * @throws {ErrorNegocioDevolucion} Si alguna regla de negocio no se cumple (nada queda escrito). Se lanza como objeto puro, no como Error.
+ * @throws {ErrorNegocio} Usuario inexistente (404) o inactivo (400), como en el alta.
+ */
+export async function anularDevolucion(input: AnularDevolucionInput): Promise<AnularDevolucionResponse> {
+  const documento = await anularDevolucionAtomica(
+    input,
+    // El reloj se toma aqui, dentro de la transaccion: asi la espera de conexion o de bloqueos no le regala tiempo al plazo
+    (documentoLeido, hayCajaAbierta) => evaluarAnulacionDevolucion(input, documentoLeido, new Date(), hayCajaAbierta),
+    verificarStockParaRevertir,
+  );
+
+  return {
+    exito: true,
+    mensaje: construirMensajeAnulacion(documento.saldoNeto),
+    // El reloj se toma despues de confirmar la transaccion: es lo mas cercano al momento en que el front recibe la respuesta
+    fechaHoraServidor: new Date().toISOString(),
+    devolucion: construirRespuestaDetalleDevolucion(documento),
+  };
+}
+
+/** Mensaje de la anulacion segun lo que se revirtio en la caja: un saldo cobrado, un reembolso o solo el stock. */
+function construirMensajeAnulacion(saldoNeto: Decimal): string {
+  if (saldoNeto.gt(0)) {
+    return "Devolución anulada, stock revertido y saldo cobrado revertido";
+  }
+  if (saldoNeto.isNegative()) {
+    return "Devolución anulada, stock revertido y reembolso revertido";
+  }
+  return "Devolución anulada y stock revertido";
+}
+
+// --- ANULACION: REGLAS PURAS ---
+
+/**
+ * Aplica las reglas de negocio de la anulacion de una devolucion sin acceder a la base de datos ni al reloj.
+ * Es pura a proposito: asi se prueba con datos de ejemplo sin conectarse a Supabase.
+ * El orden de las comprobaciones es parte del contrato: 404, 409 (documento anterior a los renglones), 409 (ya anulado),
+ * 403 (plazo), 409 (sin caja). El stock insuficiente para revertir se verifica despues, con el stock ya bloqueado
+ * (`verificarStockParaRevertir`).
+ * @param input Entrada validada de la anulacion (solo se usa el id; el motivo y el usuario los persiste el repositorio).
+ * @param documento Documento leido de la BD con su fila bloqueada, o `null` si no existe.
+ * @param ahora Instante actual del servidor.
+ * @param hayCajaAbierta Si existe al menos una sesion de caja abierta (cualquiera, no hace falta la del documento).
+ * @returns El limite del plazo, el instante de la anulacion y los movimientos de stock a aplicar, para que el repositorio
+ * condicione la transicion y registre la auditoria con ese mismo instante.
+ * @throws {ErrorNegocioCambio} Documento inexistente (404 `CAMBIO_NO_ENCONTRADO`).
+ * @throws {ErrorNegocioDevolucion} Documento anterior a los renglones (409 `DEVOLUCION_SIN_RENGLONES`), ya anulado (409
+ * `CAMBIO_YA_ANULADO`), plazo vencido (403 `PLAZO_VENCIDO`) o saldo neto distinto de cero sin caja abierta (409
+ * `SIN_CAJA_ABIERTA`). Se lanza como objeto puro, no como Error.
+ */
+export function evaluarAnulacionDevolucion(
+  input: AnularDevolucionInput,
+  documento: DevolucionAnulable | null,
+  ahora: Date,
+  hayCajaAbierta: boolean,
+): DecisionAnulacionDevolucion {
+  if (documento === null) {
+    throw crearErrorCambioNoEncontrado(input.idCambio);
+  }
+  // Un documento anterior a los renglones se revierte con las columnas del modelo viejo: eso lo hace la ruta de cambios
+  if (!documento.conRenglones) {
+    throw crearErrorDevolucionSinRenglones(documento.idCambio);
+  }
+  if (documento.estado === "ANULADO") {
+    throw crearErrorDevolucionYaAnulada(documento.idCambio);
+  }
+
+  // El plazo corre desde la fecha y hora del documento; el limite exacto todavia permite anular.
+  // ATENCION: es la misma regla que aplica `evaluarAnulacionCambio` (cambios-mercaderia) y la que expone
+  // `calcularLimiteModificacionCambio` (`fechaHoraLimiteModificacion`). Si cambia una, hay que cambiar las otras.
+  const limiteVentana = calcularLimiteVentana(ahora);
+  if (documento.fechaHora < limiteVentana) {
+    throw crearErrorPlazoVencidoDevolucion(LIMITE_MINUTOS_ANULACION);
+  }
+
+  // Con saldo neto 0 no hay dinero que revertir y no se exige caja; con cualquier otro (cobro o reembolso) se exige alguna abierta
+  if (!documento.saldoNeto.isZero() && !hayCajaAbierta) {
+    throw crearErrorSinCajaParaAnularDevolucion();
+  }
+
+  // El mismo `ahora` fija el limite del plazo y el instante de la anulacion: un unico reloj por operacion
+  return {
+    limiteVentana,
+    fechaHoraAnulacion: ahora,
+    movimientosStock: calcularReversionDeStock(documento.renglonesDevueltos, documento.renglonesEntregados),
+  };
 }

@@ -7,6 +7,8 @@ import type {
 } from "../cambios-mercaderia/cambios-mercaderia.types.js";
 import type { FormatoVenta } from "../inventario/inventario.types.js";
 import type {
+  anularDevolucionCuerpoSchema,
+  anularDevolucionParametrosSchema,
   consultarDevolucionSchema,
   consultarHistorialDevolucionesSchema,
   registrarDevolucionSchema,
@@ -418,6 +420,70 @@ export type DevolucionConsultada = {
 /** Respuesta 200 de `GET /api/devoluciones/:idCambio`. */
 export type ConsultarDevolucionResponse = {
   exito: true;
+  fechaHoraServidor: string;
+  devolucion: DevolucionConsultada;
+};
+
+// --- ANULACION: ENTRADA ---
+
+/** Parametro de ruta validado de `POST /api/devoluciones/:idCambio/anulacion`, inferido del esquema Zod. */
+export type AnularDevolucionParametros = z.infer<typeof anularDevolucionParametrosSchema>;
+
+/** Body validado de `POST /api/devoluciones/:idCambio/anulacion` (el motivo ya viene recortado), inferido del esquema Zod. */
+export type AnularDevolucionCuerpo = z.infer<typeof anularDevolucionCuerpoSchema>;
+
+/** Entrada completa de la anulacion: el documento de la ruta, el motivo del body y quien anula, que viene del token ya verificado. */
+export type AnularDevolucionInput = AnularDevolucionParametros &
+  AnularDevolucionCuerpo & {
+    /** Usuario de la sesion que anula (no necesariamente quien registro la devolucion); nunca se toma del body. */
+    idUsuario: number;
+  };
+
+// --- ANULACION: DATOS DE LA BASE Y DECISION ---
+
+/**
+ * Documento leido con su fila bloqueada para anularlo: solo lo necesario para validar el tipo de documento, el estado, el
+ * plazo y la caja, y para calcular la reversion del stock a partir de sus renglones.
+ */
+export type DevolucionAnulable = {
+  idCambio: number;
+  /** Cualquier estado: la decision rechaza ANULADO. */
+  estado: EstadoDevolucion;
+  /** Falso en un documento anterior a los renglones: se anula por la ruta vieja de cambios. */
+  conRenglones: boolean;
+  /** Origen del plazo de anulacion. */
+  fechaHora: Date;
+  /** Entregado - devuelto, con signo: si no es cero, anular mueve dinero y exige una caja abierta. */
+  saldoNeto: Decimal;
+  /** Lo que ingreso al stock por cada renglon devuelto (unidades, o kilos del granel con bolsa abierta). */
+  renglonesDevueltos: Array<{ idProductoStockIngresado: number; cantidadStockIngresado: Decimal }>;
+  /** Lo que salio del stock por cada renglon entregado. */
+  renglonesEntregados: Array<{ idProducto: number; cantidad: Decimal }>;
+};
+
+/** Resultado de `evaluarAnulacionDevolucion`: el documento se puede anular y estos son los datos para anularlo y revertir el stock. */
+export type DecisionAnulacionDevolucion = {
+  /** Instante minimo vigente: la `fechaHora` del documento debe ser mayor o igual a este valor. */
+  limiteVentana: Date;
+  /** Instante de la anulacion: el mismo `ahora` de la evaluacion, para que plazo y auditoria usen un unico reloj. */
+  fechaHoraAnulacion: Date;
+  /** Un cambio de stock por producto (positivo repone, negativo descuenta), ordenados por `idProducto`; solo los que no son cero. */
+  movimientosStock: MovimientoDeStock[];
+};
+
+/** Stock de un producto leido con su fila bloqueada, para verificar que la reversion no lo deje negativo. */
+export type StockDeProducto = {
+  idProducto: number;
+  nombre: string;
+  stockFisico: Decimal;
+};
+
+// --- ANULACION: RESPUESTA HTTP ---
+
+/** Respuesta 200 de `POST /api/devoluciones/:idCambio/anulacion`: el mismo documento del detalle, ya ANULADO y con su anulacion completa. */
+export type AnularDevolucionResponse = {
+  exito: true;
+  mensaje: string;
   fechaHoraServidor: string;
   devolucion: DevolucionConsultada;
 };
