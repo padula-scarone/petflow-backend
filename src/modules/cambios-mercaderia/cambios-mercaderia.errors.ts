@@ -21,6 +21,8 @@ export const CODIGOS_ERROR_CAMBIO = [
   "STOCK_INSUFICIENTE_PARA_REVERTIR",
   // Solo del reembolso; va al final para no mover los códigos anteriores
   "SIN_MONTO_REEMBOLSABLE",
+  // Solo del detalle de un cambio: el documento es una devolución con renglones (#75); el front todavía no lo tiene
+  "DEVOLUCION_CON_RENGLONES",
 ] as const;
 
 /**
@@ -73,6 +75,19 @@ export function esErrorNegocioCambio(valor: unknown): valor is ErrorNegocioCambi
  */
 export function crearErrorCambioNoEncontrado(idCambio: number): ErrorNegocioCambio {
   return crearErrorNegocioCambio(`El cambio ${idCambio} no existe`, 404, "CAMBIO_NO_ENCONTRADO");
+}
+
+/**
+ * Crea el error de consultar, por la ruta de cambios, un documento que es una devolución con renglones: esa ruta solo
+ * lee el espejo de su primer renglón y lo mostraría mal. Usa 409 porque el pedido es válido pero el recurso se consulta en otra ruta.
+ * @param idCambio Id del documento.
+ */
+export function crearErrorCambioConRenglones(idCambio: number): ErrorNegocioCambio {
+  return crearErrorNegocioCambio(
+    `El cambio ${idCambio} es una devolución con renglones: consultalo en GET /api/devoluciones/${idCambio}`,
+    409,
+    "DEVOLUCION_CON_RENGLONES",
+  );
 }
 
 // --- FÁBRICAS: CAJA Y STOCK ---

@@ -557,6 +557,8 @@ export async function consultarVenta(consulta: ConsultarVentaInput): Promise<Con
  */
 function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse["venta"] {
   const limiteModificacion = calcularLimiteModificacionVenta(venta);
+  // Se calcula una vez por venta, no por ítem
+  const milesimasVendidasPorProducto = calcularMilesimasVendidasPorProducto(venta.items);
 
   return {
     idVenta: venta.idVenta,
@@ -585,7 +587,7 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
     descuentoManual: formatearCentavos(venta.descuentoManualCentavos),
     motivoDescuento: venta.motivoDescuento,
     montoTotal: formatearCentavos(venta.montoTotalCentavos),
-    items: venta.items.map(convertirItemVenta),
+    items: venta.items.map((item) => convertirItemVenta(item, milesimasVendidasPorProducto)),
     pagos: venta.pagos.map(convertirPagoVenta),
     // Solo una venta anulada tiene auditoría; las anuladas antes de registrarla también devuelven null
     anulacion:
@@ -600,7 +602,10 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
 }
 
 /** Convierte un ítem al formato de la respuesta: precio con 2 decimales y cantidades con 3. */
-function convertirItemVenta(item: ItemVentaDetallado): ItemVentaConsultado {
+function convertirItemVenta(
+  item: ItemVentaDetallado,
+  milesimasVendidasPorProducto: ReadonlyMap<number, number>,
+): ItemVentaConsultado {
   return {
     idProducto: item.idProducto,
     nombreProducto: item.nombreProducto,
@@ -610,7 +615,38 @@ function convertirItemVenta(item: ItemVentaDetallado): ItemVentaConsultado {
     subtotal: formatearCentavos(item.subtotalCentavos),
     // El decimal exacto de la base se formatea sin pasar por Number; sin cambios activos de ese producto no hay suma
     cantidadYaDevuelta: item.cantidadYaDevuelta === null ? formatearMilesimas(0) : item.cantidadYaDevuelta.toFixed(3),
+    cantidadDevolvible: formatearMilesimas(
+      calcularMilesimasDevolvibles(milesimasVendidasPorProducto.get(item.idProducto) ?? 0, item.cantidadYaDevuelta),
+    ),
   };
+}
+
+/**
+ * Suma lo vendido de cada producto en milésimas enteras (exactas). Si un producto figura en más de una línea (datos
+ * antiguos) se suman todas: es lo mismo que hace el tope del alta (`validarCantidadDisponible`).
+ */
+function calcularMilesimasVendidasPorProducto(items: ItemVentaDetallado[]): Map<number, number> {
+  const milesimas = new Map<number, number>();
+  for (const item of items) {
+    milesimas.set(item.idProducto, (milesimas.get(item.idProducto) ?? 0) + item.cantidadMilesimas);
+  }
+  return milesimas;
+}
+
+/**
+ * Lo que todavía se puede devolver de un producto: lo vendido menos lo ya devuelto, en milésimas y nunca negativo (con
+ * datos inconsistentes, más devuelto que vendido, es 0: igual que el alta). La resta es entera, sin coma flotante.
+ * @param milesimasVendidas Suma de las líneas del producto en la venta.
+ * @param cantidadYaDevuelta Suma exacta de lo ya devuelto en documentos activos, o `null` si no hubo ninguno.
+ */
+export function calcularMilesimasDevolvibles(
+  milesimasVendidas: number,
+  cantidadYaDevuelta: ItemVentaDetallado["cantidadYaDevuelta"],
+): number {
+  // Lo devuelto sale de columnas decimal(10,3): el texto con 3 decimales por 1000 son las milésimas exactas
+  const milesimasYaDevueltas =
+    cantidadYaDevuelta === null ? 0 : new Decimal(cantidadYaDevuelta.toFixed(3)).times(1000).toNumber();
+  return Math.max(0, milesimasVendidas - milesimasYaDevueltas);
 }
 
 /** Convierte un pago al formato de la respuesta: montos y porcentaje con 2 decimales; recibido y vuelto pueden ser nulos. */

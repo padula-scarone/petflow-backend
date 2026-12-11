@@ -10,6 +10,7 @@ import {
 import type { TipoMedioPago } from "../ventas/ventas.types.js";
 import {
   crearErrorBolsaAbiertaNoPermitida,
+  crearErrorCambioConRenglones,
   crearErrorCambioNoEncontrado,
   crearErrorCambioYaAnulado,
   crearErrorPlazoVencidoCambio,
@@ -709,12 +710,16 @@ function convertirFilaHistorialCambio(fila: FilaHistorialCambio): CambioHistoria
  * Consulta un cambio completo por su id. No exige caja abierta ni distingue roles: lo decide la ruta.
  * @param consulta Parámetro de ruta ya validado por Zod.
  * @returns El cambio con sus valores calculados y la hora del servidor.
- * @throws {ErrorNegocioCambio} 404 si el cambio no existe. Se lanza como objeto puro, no como Error.
+ * @throws {ErrorNegocioCambio} 404 si el cambio no existe y 409 `DEVOLUCION_CON_RENGLONES` si es una devolución con renglones. Se lanza como objeto puro, no como Error.
  */
 export async function consultarCambio(consulta: ConsultarCambioInput): Promise<ConsultarCambioResponse> {
   const cambioLeido = await buscarDetalleCambio(consulta.idCambio);
   if (cambioLeido === null) {
     throw crearErrorCambioNoEncontrado(consulta.idCambio);
+  }
+  // Un documento con renglones ya no se lee por aca (su detalle completo esta en `GET /api/devoluciones/:idCambio`)
+  if (cambioLeido.conRenglones) {
+    throw crearErrorCambioConRenglones(consulta.idCambio);
   }
 
   return {

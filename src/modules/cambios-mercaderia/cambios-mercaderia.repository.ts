@@ -614,6 +614,9 @@ function construirCondicionHistorial(filtro: FiltroHistorialCambios): Prisma.Cam
   const hayFiltroDeFecha = filtro.fechaDesdeInclusiva !== undefined || filtro.fechaHastaExclusiva !== undefined;
 
   return {
+    // Las devoluciones con renglones (`con_renglones`) se consultan en `GET /api/devoluciones`: aca leerian solo el espejo
+    // de su primer renglon y se verian mal. El mismo where filtra la lista y el total, asi que la paginacion es coherente
+    conRenglones: false,
     ...(hayFiltroDeFecha
       ? {
           fechaHora: {
@@ -731,6 +734,8 @@ async function leerDetalleCambio(transaccion: ClienteTransaccion, idCambio: numb
       fechaHora: true,
       estado: true,
       motivoCambio: true,
+      // Solo para que el service responda 409 si es una devolucion con renglones (ver `consultarCambio`)
+      conRenglones: true,
       esBolsaAbierta: true,
       cantidadDevuelta: true,
       precioUnitarioDevuelto: true,
@@ -767,6 +772,7 @@ async function leerDetalleCambio(transaccion: ClienteTransaccion, idCambio: numb
     fechaHora: cambio.fechaHora,
     estado: cambio.estado,
     motivoCambio: cambio.motivoCambio,
+    conRenglones: cambio.conRenglones,
     // Con venta vinculada trae sus datos de envío tal como están guardados (nulos con retiro o si no se cargaron).
     // Sin ella (cambio aislado) sigue en nulo, igual que antes
     ventaOriginal:

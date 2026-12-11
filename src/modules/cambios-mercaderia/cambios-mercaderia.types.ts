@@ -383,6 +383,8 @@ export type CambioDetalleLeido = {
   estado: EstadoCambioHistorial;
   /** Nulo en los cambios anteriores a que se registrara el motivo. */
   motivoCambio: string | null;
+  /** Verdadero si es una devolución con renglones: sus datos viven en los renglones y se consultan en `GET /api/devoluciones/:idCambio`. */
+  conRenglones: boolean;
   /** Venta a la que se vinculó el cambio, con sus datos de envío; nulo si es un cambio aislado. */
   ventaOriginal:
     | ({

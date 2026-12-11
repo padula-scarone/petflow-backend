@@ -1,10 +1,20 @@
 import { z } from "zod";
 import {
   CANTIDAD_MAXIMA,
+  ESTADOS_CAMBIO_HISTORIAL,
+  ID_CAMBIO_MAXIMO,
   ID_MEDIO_PAGO_MAXIMO,
   MOTIVO_CAMBIO_LONGITUD_MAXIMA,
 } from "../cambios-mercaderia/cambios-mercaderia.schemas.js";
-import { ID_PRODUCTO_MAXIMO, ID_VENTA_MAXIMO, MONTO_RECIBIDO_MAXIMO } from "../ventas/ventas.schemas.js";
+import {
+  CANTIDAD_POR_PAGINA_MAXIMA,
+  CANTIDAD_POR_PAGINA_PREDETERMINADA,
+  descomponerFechaCalendario,
+  ID_PRODUCTO_MAXIMO,
+  ID_VENTA_MAXIMO,
+  MONTO_RECIBIDO_MAXIMO,
+  PAGINA_MAXIMA,
+} from "../ventas/ventas.schemas.js";
 
 // --- CONSTANTES ---
 
@@ -167,3 +177,83 @@ export const registrarDevolucionSchema = z
       contexto,
     );
   });
+
+// --- CONSULTA: CONSTANTES ---
+
+/** Estados que se pueden filtrar en el historial: los del enum de cambios, sin redefinirlos. */
+export const ESTADOS_DEVOLUCION_HISTORIAL = ESTADOS_CAMBIO_HISTORIAL;
+
+/** Tipos que se pueden filtrar en el historial. Es un valor derivado de las resoluciones, no una columna. */
+export const TIPOS_DEVOLUCION_HISTORIAL = [...RESOLUCIONES_DEVOLUCION, "MIXTO"] as const;
+
+// --- CONSULTA: HELPERS DE VALIDACION ---
+
+/**
+ * Entero recibido como texto dentro de un rango, con mensajes que nombran el campo.
+ * Igual de estricto que `enteroDesdeTexto` de ventas (regex + transform, no `z.coerce`), pero ese da el mismo mensaje
+ * generico a todos los campos. El texto vacio se corta con `abort`: da un solo mensaje y no evalua el resto.
+ * Los mensajes nunca repiten el valor recibido.
+ */
+function enteroConsultaSchema(nombreCampo: string, minimo: number, maximo: number) {
+  return z
+    .string({ error: `${nombreCampo} debe indicarse una sola vez` })
+    .min(1, { error: `${nombreCampo} no puede estar vacío`, abort: true })
+    .regex(/^\d+$/, `${nombreCampo} debe ser un entero sin signo, sin espacios ni notación científica`)
+    .transform(Number)
+    .pipe(
+      z
+        .number()
+        .int(`${nombreCampo} debe ser un número entero`)
+        .min(minimo, `${nombreCampo} debe ser como mínimo ${minimo}`)
+        .max(maximo, `${nombreCampo} no puede superar ${maximo}`),
+    );
+}
+
+/** Fecha `AAAA-MM-DD` que existe en el calendario, con mensajes que nombran el campo y sin repetir el valor recibido. */
+function fechaConsultaSchema(nombreCampo: string) {
+  return z
+    .string({ error: `${nombreCampo} debe indicarse una sola vez` })
+    .min(1, { error: `${nombreCampo} no puede estar vacío`, abort: true })
+    .regex(/^\d{4}-\d{2}-\d{2}$/, `${nombreCampo} debe tener formato AAAA-MM-DD`)
+    .refine((fecha) => descomponerFechaCalendario(fecha) !== null, `${nombreCampo} no existe en el calendario`);
+}
+
+// --- CONSULTA: ESQUEMAS ---
+
+/**
+ * Contrato de entrada de `GET /api/devoluciones` (query params, todos opcionales). Los valores llegan como texto.
+ * Las fechas son inclusivas en ambos extremos y se interpretan en hora de Argentina. Un parametro vacio (`?estado=`) es 400:
+ * no equivale a omitirlo. Todos los filtros se combinan con AND.
+ */
+export const consultarHistorialDevolucionesSchema = z
+  .object({
+    pagina: enteroConsultaSchema("pagina", 1, PAGINA_MAXIMA).default(1),
+    cantidadPorPagina: enteroConsultaSchema("cantidadPorPagina", 1, CANTIDAD_POR_PAGINA_MAXIMA).default(
+      CANTIDAD_POR_PAGINA_PREDETERMINADA,
+    ),
+    fechaDesde: fechaConsultaSchema("fechaDesde").optional(),
+    fechaHasta: fechaConsultaSchema("fechaHasta").optional(),
+    /** Venta original de la devolucion. */
+    idVenta: enteroConsultaSchema("idVenta", 1, ID_VENTA_MAXIMO).optional(),
+    estado: z.enum(ESTADOS_DEVOLUCION_HISTORIAL, { error: "estado debe ser ACTIVO o ANULADO" }).optional(),
+    tipo: z.enum(TIPOS_DEVOLUCION_HISTORIAL, { error: "tipo debe ser CAMBIO, REEMBOLSO o MIXTO" }).optional(),
+  })
+  // Con el formato AAAA-MM-DD la comparacion de texto equivale a la cronologica
+  .superRefine((consulta, contexto) => {
+    if (
+      consulta.fechaDesde !== undefined &&
+      consulta.fechaHasta !== undefined &&
+      consulta.fechaDesde > consulta.fechaHasta
+    ) {
+      contexto.addIssue({
+        code: "custom",
+        path: ["fechaDesde"],
+        message: "fechaDesde no puede ser posterior a fechaHasta",
+      });
+    }
+  });
+
+/** Contrato de entrada de `GET /api/devoluciones/:idCambio`: el id llega como texto por la ruta. Es el mismo `idCambio` de `/api/cambios-mercaderia`. */
+export const consultarDevolucionSchema = z.object({
+  idCambio: enteroConsultaSchema("idCambio", 1, ID_CAMBIO_MAXIMO),
+});

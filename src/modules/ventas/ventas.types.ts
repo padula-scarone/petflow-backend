@@ -304,8 +304,8 @@ export type ItemVentaDetallado = {
   precioUnitarioCentavos: number;
   subtotalCentavos: number;
   /**
-   * Lo devuelto de este producto en cambios ACTIVOS vinculados a la venta (suma por producto, no por línea),
-   * con su exactitud decimal. Nulo si no hubo ninguno.
+   * Lo devuelto de este producto en documentos ACTIVOS vinculados a la venta (cambios, reembolsos y devoluciones con
+   * renglones; suma por producto, no por línea), con su exactitud decimal. Nulo si no hubo ninguno.
    */
   cantidadYaDevuelta: DecimalExacto | null;
 };
@@ -380,10 +380,17 @@ export type ItemVentaConsultado = {
   /** Texto con 2 decimales. */
   subtotal: string;
   /**
-   * Lo ya devuelto de este producto en cambios ACTIVOS de la venta, texto con 3 decimales ("0.000" si nada).
-   * Es el total del producto: si figura en más de una línea (datos antiguos), todas llevan el mismo valor.
+   * Lo ya devuelto de este producto en documentos ACTIVOS de la venta (cambios, reembolsos y devoluciones con renglones),
+   * texto con 3 decimales ("0.000" si nada). Es el total del producto: si figura en más de una línea (datos antiguos),
+   * todas llevan el mismo valor. Es la misma cuenta con la que el alta de devoluciones calcula lo ya devuelto.
    */
   cantidadYaDevuelta: string;
+  /**
+   * Lo que todavía se puede devolver de este producto: lo vendido (suma de sus líneas) menos `cantidadYaDevuelta`, nunca
+   * negativo; texto con 3 decimales. No mira el estado de la venta: una anulada, pendiente de pago o fiada no admite
+   * devoluciones aunque tenga cantidad devolvible (eso se decide con `venta.estado`).
+   */
+  cantidadDevolvible: string;
 };
 
 /** Pago de la venta en la respuesta: montos como texto con 2 decimales. */

@@ -1,11 +1,13 @@
 import type { Prisma } from "../../generated/prisma/client.js";
 import { convertirFechaHorarioEntrega, type FechaHorarioEntrega } from "../../shared/datos-envio-venta.js";
+import { aDecimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto, textoAFechaCalendario } from "../../shared/fecha-calendario.js";
 import { textoAHoraDelDia } from "../../shared/hora-del-dia.js";
 import { prisma } from "../../shared/prisma.js";
 import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import { construirCondicionCambiosActivos } from "../cambios-mercaderia/cambios-mercaderia.repository.js";
 import type { Deudor } from "../deudores/deudores.types.js";
+import { construirSqlCantidadYaDevueltaPorProducto } from "../devoluciones/devoluciones.repository.js";
 import type { DecimalExacto } from "../inventario/inventario.types.js";
 import {
   crearErrorAnulacionSimultanea,
@@ -567,7 +569,7 @@ export async function anularVentaAtomica(
  * Cliente de consulta que aceptan las lecturas agrupadas: el cliente normal de Prisma o el de una transacción interactiva.
  * Solo se exige lo que usan, para poder reutilizarlas dentro y fuera de una transacción.
  */
-type ClienteConsulta = Pick<typeof prisma, "cambioMercaderia" | "pagoVenta" | "detalleVenta">;
+type ClienteConsulta = Pick<typeof prisma, "cambioMercaderia" | "pagoVenta" | "detalleVenta" | "$queryRaw">;
 
 /**
  * Cuenta los cambios ACTIVOS vinculados a cada venta de un conjunto, en una sola consulta.
@@ -598,18 +600,18 @@ async function contarCambiosActivosPorVenta(
   return cantidades;
 }
 
+/** Fila de lo ya devuelto de un producto de la venta: la cantidad llega como texto exacto (`::text`). */
+type FilaSqlCantidadYaDevuelta = { id_producto: number; cantidad: string };
+
 /**
- * Consulta lo ya devuelto de cada producto de una venta: suma de `cantidadDevuelta` de los cambios ACTIVOS
- * vinculados a ella, agrupada por producto devuelto. Es la misma suma que valida el tope del alta de cambios
- * (mismo criterio vía `construirCondicionCambiosActivos`), pero para todos los productos de una vez.
+ * Consulta lo ya devuelto de cada producto de una venta: suma de las cantidades de los documentos ACTIVOS vinculados a ella,
+ * agrupada por producto. Es EXACTAMENTE la misma lógica con que el alta de devoluciones calcula lo ya devuelto
+ * (`construirSqlDevueltoPrevio`): los renglones de los documentos nuevos y las columnas por producto de los anteriores,
+ * sin contar nada dos veces. Los documentos ANULADOS no cuentan.
  * No se resuelve aquí (devuelve la consulta sin esperar) para poder sumarla a un `$transaction([...])` con la lectura de la venta.
  */
 function consultarCantidadYaDevueltaPorProducto(cliente: ClienteConsulta, idVenta: number) {
-  return cliente.cambioMercaderia.groupBy({
-    by: ["idProductoDevuelto"],
-    where: construirCondicionCambiosActivos(idVenta),
-    _sum: { cantidadDevuelta: true },
-  });
+  return cliente.$queryRaw<FilaSqlCantidadYaDevuelta[]>(construirSqlCantidadYaDevueltaPorProducto(idVenta));
 }
 
 /**
@@ -872,10 +874,8 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
 
   // Suma de lo devuelto por producto: se busca por idProducto al armar cada ítem
   const cantidadYaDevueltaPorProducto = new Map<number, DecimalExacto>();
-  for (const grupo of devueltoPorProducto) {
-    if (grupo._sum.cantidadDevuelta !== null) {
-      cantidadYaDevueltaPorProducto.set(grupo.idProductoDevuelto, grupo._sum.cantidadDevuelta);
-    }
+  for (const fila of devueltoPorProducto) {
+    cantidadYaDevueltaPorProducto.set(Number(fila.id_producto), aDecimal(fila.cantidad));
   }
 
   // Se convierte lo leído (Decimal) a enteros para que el service formatee sin coma flotante

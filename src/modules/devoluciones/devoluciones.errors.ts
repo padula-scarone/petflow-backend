@@ -9,11 +9,13 @@ import type { ErrorNegocio, EstadoHttpNegocio } from "../ventas/ventas.errors.js
 
 /**
  * Valores posibles de `codigo` en los errores de las devoluciones; la documentacion OpenAPI toma de aca su lista.
- * Incluye los de cambios que este modulo tambien produce (`DATOS_INVALIDOS`, `VENTA_NO_ENCONTRADA`, `CANTIDAD_EXCEDE_VENTA`).
+ * Incluye los de cambios que este modulo tambien produce (`DATOS_INVALIDOS`, `VENTA_NO_ENCONTRADA`, `CANTIDAD_EXCEDE_VENTA`
+ * y, en la consulta del detalle, `CAMBIO_NO_ENCONTRADO`: el documento es una fila de `cambios_mercaderia`).
  */
 export const CODIGOS_ERROR_DEVOLUCION = [
   "DATOS_INVALIDOS",
   "VENTA_NO_ENCONTRADA",
+  "CAMBIO_NO_ENCONTRADO",
   "VENTA_NO_VINCULABLE",
   "CANTIDAD_EXCEDE_VENTA",
   "SIN_MONTO_REEMBOLSABLE",
