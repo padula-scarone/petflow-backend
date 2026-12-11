@@ -196,7 +196,8 @@ export async function getConsultarCambio(req: Request, res: Response): Promise<v
  * La sesión y el rol los exige `requerirRol` en la ruta, no este handler.
  * Quien anula es el usuario del token (`res.locals.sesion`); un `idUsuario` en el body se ignora.
  * Respuestas: 200 si se anula; 400 con detalle por campo si `idCambio` o el motivo son inválidos; 403 si venció la ventana de tiempo;
- * 404 si el cambio no existe; 409 si ya está anulado (o lo anuló otra operación a la vez), tuvo saldo cobrado y no hay caja abierta,
+ * 404 si el cambio no existe; 409 si es una devolución con renglones (`DEVOLUCION_CON_RENGLONES`: se anula en `/api/devoluciones`),
+ * si ya está anulado (o lo anuló otra operación a la vez), tuvo saldo cobrado y no hay caja abierta,
  * o no alcanza el stock para revertir. Todo error de negocio o de validación trae además `codigo`.
  */
 export async function postAnularCambio(req: Request, res: Response): Promise<void> {

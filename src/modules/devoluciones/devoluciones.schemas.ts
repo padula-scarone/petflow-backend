@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  anularCambioCuerpoSchema,
   CANTIDAD_MAXIMA,
   ESTADOS_CAMBIO_HISTORIAL,
   ID_CAMBIO_MAXIMO,
@@ -257,3 +258,19 @@ export const consultarHistorialDevolucionesSchema = z
 export const consultarDevolucionSchema = z.object({
   idCambio: enteroConsultaSchema("idCambio", 1, ID_CAMBIO_MAXIMO),
 });
+
+// --- ANULACION ---
+
+/**
+ * Contrato de entrada del parametro de ruta de `POST /api/devoluciones/:idCambio/anulacion`: el mismo `idCambio` del detalle
+ * (entero positivo hasta `ID_CAMBIO_MAXIMO`, conversion estricta y mensajes que nombran el campo). Se reutiliza para que el
+ * tope del id no pueda divergir entre rutas.
+ */
+export const anularDevolucionParametrosSchema = consultarDevolucionSchema;
+
+/**
+ * Contrato de entrada del body de `POST /api/devoluciones/:idCambio/anulacion`: `{ motivo }` obligatorio, de 1 a 200
+ * caracteres tras recortar (un texto de solo espacios se rechaza como vacio). Es el mismo esquema que la anulacion de ventas
+ * y de cambios, y la columna `motivo_anulacion` es VARCHAR(200). Un `idUsuario` en el body se descarta: quien anula sale del token.
+ */
+export const anularDevolucionCuerpoSchema = anularCambioCuerpoSchema;

@@ -21,7 +21,7 @@ export const CODIGOS_ERROR_CAMBIO = [
   "STOCK_INSUFICIENTE_PARA_REVERTIR",
   // Solo del reembolso; va al final para no mover los códigos anteriores
   "SIN_MONTO_REEMBOLSABLE",
-  // Solo del detalle de un cambio: el documento es una devolución con renglones (#75); el front todavía no lo tiene
+  // Del detalle y de la anulación de un cambio: el documento es una devolución con renglones (#75, #77); el front todavía no lo tiene
   "DEVOLUCION_CON_RENGLONES",
 ] as const;
 
@@ -85,6 +85,20 @@ export function crearErrorCambioNoEncontrado(idCambio: number): ErrorNegocioCamb
 export function crearErrorCambioConRenglones(idCambio: number): ErrorNegocioCambio {
   return crearErrorNegocioCambio(
     `El cambio ${idCambio} es una devolución con renglones: consultalo en GET /api/devoluciones/${idCambio}`,
+    409,
+    "DEVOLUCION_CON_RENGLONES",
+  );
+}
+
+/**
+ * Crea el error de anular, por la ruta de cambios, un documento que es una devolución con renglones: esta ruta solo revierte
+ * el stock del espejo de su primer renglón y dejaría el resto sin reponer. Reemplaza al trigger de la base que lo impedía.
+ * Usa 409 porque el pedido es válido pero el recurso se anula en otra ruta.
+ * @param idCambio Id del documento.
+ */
+export function crearErrorAnularCambioConRenglones(idCambio: number): ErrorNegocioCambio {
+  return crearErrorNegocioCambio(
+    `El cambio ${idCambio} es una devolución con renglones: anulala en POST /api/devoluciones/${idCambio}/anulacion`,
     409,
     "DEVOLUCION_CON_RENGLONES",
   );

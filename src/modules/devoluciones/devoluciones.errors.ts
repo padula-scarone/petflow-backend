@@ -23,6 +23,11 @@ export const CODIGOS_ERROR_DEVOLUCION = [
   "SIN_CAJA_ABIERTA",
   "STOCK_INSUFICIENTE",
   "DEVOLUCION_SIMULTANEA",
+  // Solo de la anulacion (#77); van al final para no mover los codigos anteriores
+  "PLAZO_VENCIDO",
+  "CAMBIO_YA_ANULADO",
+  "STOCK_INSUFICIENTE_PARA_REVERTIR",
+  "DEVOLUCION_SIN_RENGLONES",
 ] as const;
 
 /** Codigo con el que el front distingue el caso de un rechazo sin leer el texto del mensaje. */
@@ -174,5 +179,76 @@ export function crearErrorDevolucionSimultanea(): ErrorNegocioDevolucion {
     "Hay otras operaciones en curso sobre la misma venta o los mismos productos: no se guardó nada, reintentá en unos segundos",
     409,
     "DEVOLUCION_SIMULTANEA",
+  );
+}
+
+// --- FABRICAS: ANULACION ---
+// Los codigos son los de la anulacion de cambios (el front ya los conoce), pero los textos hablan de la devolucion.
+
+/**
+ * Crea el error de anular, por la ruta de devoluciones, un documento anterior a los renglones (`con_renglones` falso): su
+ * stock y su caja se revierten con las columnas del modelo anterior, que sabe hacer la ruta de cambios.
+ * Usa 409 porque el pedido es valido pero el documento se anula en otra ruta.
+ * @param idCambio Id del documento anterior.
+ */
+export function crearErrorDevolucionSinRenglones(idCambio: number): ErrorNegocioDevolucion {
+  return crearErrorNegocioDevolucion(
+    `El documento ${idCambio} es anterior a las devoluciones con renglones: anulalo en POST /api/cambios-mercaderia/${idCambio}/anulacion`,
+    409,
+    "DEVOLUCION_SIN_RENGLONES",
+  );
+}
+
+/**
+ * Crea el error de anular una devolucion que ya esta anulada (o que otra anulacion simultanea anulo antes).
+ * Usa 409 porque el pedido es valido pero choca con el estado actual del documento.
+ * @param idCambio Id del documento ya anulado.
+ */
+export function crearErrorDevolucionYaAnulada(idCambio: number): ErrorNegocioDevolucion {
+  return crearErrorNegocioDevolucion(`La devolución ${idCambio} ya está anulada`, 409, "CAMBIO_YA_ANULADO");
+}
+
+/**
+ * Crea el error de anular una devolucion fuera del plazo permitido.
+ * Usa 403 con mensaje propio: la accion ya no esta permitida para este documento (no es un problema de rol).
+ * @param limiteMinutos Minutos del plazo, para que el mensaje no quede desfasado de la constante.
+ */
+export function crearErrorPlazoVencidoDevolucion(limiteMinutos: number): ErrorNegocioDevolucion {
+  return crearErrorNegocioDevolucion(
+    `No se puede anular la devolución: pasaron más de ${limiteMinutos} minutos desde que se registró`,
+    403,
+    "PLAZO_VENCIDO",
+  );
+}
+
+/**
+ * Crea el error de anular una devolucion que movio dinero (saldo neto distinto de cero, a favor o en contra) sin ninguna caja abierta.
+ * Usa 409 porque el pedido es valido pero choca con el estado actual de la caja.
+ */
+export function crearErrorSinCajaParaAnularDevolucion(): ErrorNegocioDevolucion {
+  return crearErrorNegocioDevolucion(
+    "No hay una caja abierta para anular una devolución que movió dinero",
+    409,
+    "SIN_CAJA_ABIERTA",
+  );
+}
+
+/**
+ * Crea el error de no poder revertir el stock de una devolucion porque algun producto quedaria con stock negativo (por ejemplo,
+ * lo que ingreso con la devolucion ya se vendio). Con el mismo producto en ambos lados, la cantidad es el neto a descontar.
+ * Usa 409 porque el pedido es valido pero choca con el estado actual del inventario.
+ * @param nombreProducto Nombre del producto cuyo stock no alcanza; si no se sabe cual (la guarda atomica de la base), el mensaje es general.
+ * @param cantidad Cantidad neta que habia que descontar, ya formateada; se informa junto con el nombre.
+ */
+export function crearErrorStockInsuficienteParaRevertirDevolucion(
+  nombreProducto?: string,
+  cantidad?: string,
+): ErrorNegocioDevolucion {
+  return crearErrorNegocioDevolucion(
+    nombreProducto === undefined || cantidad === undefined
+      ? "El stock cambió mientras se anulaba la devolución y ya no alcanza para revertirla"
+      : `No se puede anular la devolución: el stock de ${nombreProducto} no alcanza para descontar ${cantidad}`,
+    409,
+    "STOCK_INSUFICIENTE_PARA_REVERTIR",
   );
 }

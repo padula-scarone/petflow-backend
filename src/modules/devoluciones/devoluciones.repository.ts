@@ -6,8 +6,16 @@ import type { MedioPagoParaCambio, VentaParaReembolso } from "../cambios-mercade
 import type { FormatoVenta } from "../inventario/inventario.types.js";
 import { crearErrorNegocio } from "../ventas/ventas.errors.js";
 import type { TipoMedioPago } from "../ventas/ventas.types.js";
-import { crearErrorDevolucionSimultanea, crearErrorStockInsuficienteDevolucion } from "./devoluciones.errors.js";
+import {
+  crearErrorDevolucionSimultanea,
+  crearErrorDevolucionYaAnulada,
+  crearErrorStockInsuficienteDevolucion,
+  crearErrorStockInsuficienteParaRevertirDevolucion,
+} from "./devoluciones.errors.js";
 import type {
+  AnularDevolucionInput,
+  DecisionAnulacionDevolucion,
+  DevolucionAnulable,
   DevolucionCalculada,
   DevolucionConsultadaLeida,
   DevolucionDetalleLeida,
@@ -15,11 +23,13 @@ import type {
   EstadoDevolucion,
   FiltroHistorialDevoluciones,
   LecturaDevolucion,
+  MovimientoDeStock,
   PaginaHistorialDevoluciones,
   ProductoBloqueado,
   RegistrarDevolucionInput,
   ResolucionDevolucion,
   ResultadoAltaDevolucion,
+  StockDeProducto,
 } from "./devoluciones.types.js";
 
 // --- TIPOS DEL REPOSITORIO ---
@@ -76,7 +86,8 @@ type FilaMedioCajaYUsuario = {
 const ESPERA_MAXIMA_TRANSACCION_DEVOLUCION_MS = 10_000;
 
 /**
- * Limites de la transaccion del alta. El tiempo total es el de las transacciones que compiten por la fila de una venta
+ * Limites de la transaccion, compartidos por el alta y la anulacion. El tiempo total es el de las transacciones que compiten
+ * por la fila de una venta (el alta) o por la del documento y las de los productos (la anulacion)
  * (`TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS`): el que espera el bloqueo gasta su propio tiempo.
  */
 const LIMITES_TRANSACCION_DEVOLUCION = {
@@ -863,6 +874,9 @@ function convertirEstado(texto: string): EstadoDevolucion {
 
 // --- CONSULTA DE DETALLE ---
 
+/** Lo unico que necesita la lectura del detalle de un cliente: correr SQL crudo. Lo cumplen el cliente global y el de una transaccion. */
+type ClienteConsultaDetalle = Pick<typeof prisma, "$queryRaw">;
+
 /** Renglon devuelto dentro del JSON de la sentencia del detalle: todo importe y cantidad viaja como texto. */
 type JsonRenglonDevuelto = {
   orden: number;
@@ -942,11 +956,18 @@ function exigirArreglo<Elemento>(valor: unknown, columna: string): Elemento[] {
  * `renglones_devueltos.id_producto` e `id_producto_stock_ingresado` son `NOT NULL` con clave foranea `ON DELETE RESTRICT`
  * (`schema.prisma`, modelo `RenglonDevuelto`), y el relleno copia `cambios_mercaderia.id_producto_stock_ingresado`, que tambien
  * es `NOT NULL`. Un renglon no puede quedar sin producto, asi que ningun `JOIN` interno lo hace desaparecer del detalle.
+ * Recibe el cliente para poder correr dentro de una transaccion (la relectura de la anulacion ve lo que acaba de escribir);
+ * sin cliente usa el de Prisma, que es lo que hace el detalle de solo lectura.
+ * @param idCambio Id del documento.
+ * @param cliente Cliente de consulta: el global (por omision) o el de una transaccion interactiva.
  * @returns El documento, o `null` si no existe (el service decide el 404).
  * @throws Los errores de Prisma, o un `Error` si una columna JSON no llega como arreglo (500).
  */
-export async function buscarDetalleDevolucion(idCambio: number): Promise<DevolucionConsultadaLeida | null> {
-  const filas = await prisma.$queryRaw<FilaSqlDetalleDevolucion[]>(Prisma.sql`
+export async function buscarDetalleDevolucion(
+  idCambio: number,
+  cliente: ClienteConsultaDetalle = prisma,
+): Promise<DevolucionConsultadaLeida | null> {
+  const filas = await cliente.$queryRaw<FilaSqlDetalleDevolucion[]>(Prisma.sql`
     SELECT c.id_cambio,
            to_char(c.fecha_hora AT TIME ZONE 'UTC', ${FORMATO_INSTANTE_UTC}) AS fecha_hora_texto,
            c.estado::text AS estado,
@@ -1070,4 +1091,270 @@ export async function buscarDetalleDevolucion(idCambio: number): Promise<Devoluc
       subtotal: aDecimal(renglon.subtotal),
     })),
   };
+}
+
+// --- ANULACION DE DEVOLUCION ---
+
+/** Evaluacion que inyecta el service; recibe el documento leido y si hay caja abierta, y devuelve la decision o lanza el error de negocio. */
+type EvaluarAnulacionDevolucion = (
+  documento: DevolucionAnulable | null,
+  hayCajaAbierta: boolean,
+) => DecisionAnulacionDevolucion;
+
+/** Verificacion de stock que inyecta el service; lanza el 409 si la reversion dejaria algun stock negativo. */
+type VerificarStockParaRevertir = (
+  movimientos: ReadonlyArray<MovimientoDeStock>,
+  stocks: ReadonlyArray<StockDeProducto>,
+) => void;
+
+/** Fila de la lectura con bloqueo del documento a anular (nombres de columna de la base; los NUMERIC van como texto). */
+type FilaDocumentoAnulable = {
+  id_cambio: number;
+  estado: string;
+  con_renglones: boolean;
+  fecha_hora_texto: string;
+  saldo_neto_texto: ValorNumerico;
+  hay_caja_abierta: boolean;
+  estado_usuario: string | null;
+  renglones_devueltos_json: unknown;
+  renglones_entregados_json: unknown;
+};
+
+/** Lo que ingreso al stock por un renglon devuelto, dentro del JSON de la lectura del documento. */
+type JsonIngresoAlStock = { idProductoStockIngresado: number; cantidadStockIngresado: ValorNumerico };
+
+/** Lo que salio del stock por un renglon entregado, dentro del JSON de la lectura del documento. */
+type JsonEgresoDelStock = { idProducto: number; cantidad: ValorNumerico };
+
+/** Fila del stock de un producto bloqueado. */
+type FilaStockDeProducto = { id_producto: number; nombre: string; stock_fisico: ValorNumerico };
+
+/**
+ * Anula una devolucion con renglones y revierte su stock en una unica transaccion.
+ * Es la unica capa del modulo que toca Prisma en esta accion. Si algo falla (documento, plazo, caja, stock, BD) se revierte
+ * todo: no queda el documento anulado con el stock a medio revertir ni stock revertido sin anular.
+ * Usa el nivel de aislamiento predeterminado (READ COMMITTED) a proposito: ante dos anulaciones simultaneas del mismo
+ * documento, la segunda espera el bloqueo de fila de la primera y luego ve el documento ya ANULADO (409 `CAMBIO_YA_ANULADO`),
+ * sin error de serializacion.
+ * Baja logica: no se borra ni se edita ningun renglon, y NO se escriben movimientos de stock (el alta tampoco los escribio)
+ * ni contramovimientos de caja: la caja suma los documentos ACTIVOS, asi que pasar a ANULADO es la reversion.
+ * La auditoria (fecha, usuario y motivo) se escribe en el mismo UPDATE que el estado.
+ *
+ * Sentencias que se piden a la base, fijas sin importar cuantos renglones haya (cada viaje cuesta unos 250 a 300 ms):
+ * 1 bloqueo y lectura del documento (con sus renglones, la caja y el estado del usuario), 2 bloqueo y lectura del stock de
+ * los productos con movimiento, 3 UPDATE condicionado del documento, 4 UPDATE del stock de todos los productos, 5 relectura;
+ * mas el BEGIN y el COMMIT: 7 viajes. Sin movimientos de stock (neto de stock cero en todos los productos) se omiten la 2 y
+ * la 4. Dentro del bucle de renglones no hay ninguna consulta.
+ *
+ * Orden de bloqueos: primero el documento y despues los productos por `idProducto` ascendente; NO se bloquea la venta.
+ * El alta de devoluciones toma venta y despues productos y nunca espera un documento ya existente; la anulacion de una venta
+ * toma la venta y despues los productos y solo cuenta documentos sin bloquearlos; las rutas viejas toman venta o documento y
+ * despues productos. Todas respetan el orden venta, documento, productos, asi que no hay ciclos. Bloquear tambien la venta
+ * solo serializaria cada anulacion con cualquier otra operacion del ticket sin ganar seguridad: las intercalaciones con el alta
+ * (que ve de menos lo devolvible hasta que esta confirme) y con la anulacion de la venta (que da 409 `VENTA_CON_CAMBIOS` mientras
+ * el documento siga ACTIVO) son conservadoras.
+ * Si la espera agota los limites de la transaccion (`P2028`) o hay un conflicto de escritura (`P2034`), no se guardo nada y
+ * se responde 409 `DEVOLUCION_SIMULTANEA` en vez de un 500.
+ * @param input Parametro de ruta, motivo validado y usuario del token.
+ * @param evaluar Evaluacion de negocio, ejecutada dentro de la transaccion con el documento recien leido y bloqueado.
+ * @param verificarStock Verificacion del stock ya bloqueado: lanza el 409 si la reversion lo dejaria negativo.
+ * @returns El documento releido (el mismo detalle de la consulta, ya ANULADO y con su anulacion completa).
+ * @throws {ErrorNegocioDevolucion} Las de la evaluacion (404, 409, 403, 409), el stock que no alcanza para revertir (409), una
+ * anulacion simultanea que gano antes (409) o la espera vencida (409). Se lanza como objeto puro, no como Error.
+ * @throws {ErrorNegocio} Con el documento existente: usuario inexistente (404) o inactivo (400), igual que en el alta.
+ * Con el documento inexistente no se valida el usuario y manda el 404 del documento.
+ */
+export async function anularDevolucionAtomica(
+  input: AnularDevolucionInput,
+  evaluar: EvaluarAnulacionDevolucion,
+  verificarStock: VerificarStockParaRevertir,
+): Promise<DevolucionConsultadaLeida> {
+  try {
+    return await prisma.$transaction(async (transaccion) => {
+      // --- BLOQUEO, LECTURA Y EVALUACION ---
+      const lectura = await bloquearYLeerDocumentoAnulable(transaccion, input.idCambio, input.idUsuario);
+      // Con documento existente: usuario inexistente da 404 e inactivo da 400, igual que en el alta.
+      // Sin documento no hay fila que traiga el estado del usuario, asi que no se valida y manda el 404 del documento
+      if (lectura.documento !== null) {
+        validarUsuarioActivo(input.idUsuario, lectura.estadoUsuario);
+      }
+      const decision = evaluar(lectura.documento, lectura.hayCajaAbierta);
+
+      // --- STOCK BLOQUEADO Y VERIFICADO ---
+      // Despues del documento y por id ascendente (ver el orden de bloqueos arriba); solo los productos que se van a tocar
+      const stocks = await bloquearYLeerStockDeProductos(
+        transaccion,
+        decision.movimientosStock.map((movimiento) => movimiento.idProducto),
+      );
+      verificarStock(decision.movimientosStock, stocks);
+
+      // --- CAMBIO DE ESTADO CONDICIONADO ---
+      // El estado y el plazo se exigen en el where del UPDATE y no en un if despues del SELECT, como en la anulacion de cambios.
+      // La fila ya esta bloqueada por esta transaccion, asi que `count` solo puede ser 0 si el documento cambio de estado
+      // fuera de este camino: se aborta con 409 y el rollback deshace todo.
+      const actualizados = await transaccion.cambioMercaderia.updateMany({
+        where: {
+          idCambio: input.idCambio,
+          estado: "ACTIVO",
+          conRenglones: true,
+          fechaHora: { gte: decision.limiteVentana },
+        },
+        // La auditoria va en el mismo UPDATE que el estado: o se anula con su quien, cuando y por que, o no se escribe nada.
+        // Quien anula sale del token (input.idUsuario), no del vendedor original de la devolucion.
+        data: {
+          estado: "ANULADO",
+          fechaHoraAnulacion: decision.fechaHoraAnulacion,
+          idUsuarioAnulacion: input.idUsuario,
+          motivoAnulacion: input.motivo,
+        },
+      });
+      if (actualizados.count !== 1) {
+        throw crearErrorDevolucionYaAnulada(input.idCambio);
+      }
+
+      // --- REVERSION DE STOCK ---
+      // Va DESPUES de verificar el count: solo la transaccion que gano la transicion revierte, asi el stock se mueve una sola vez
+      await aplicarReversionDeStock(transaccion, decision.movimientosStock);
+
+      // --- RELECTURA ---
+      // Dentro de la misma transaccion: ve lo que se acaba de escribir y nada puede cambiarlo antes de responder
+      const detalle = await buscarDetalleDevolucion(input.idCambio, transaccion);
+      if (detalle === null) {
+        // Inalcanzable: el documento existe y esta transaccion lo acaba de actualizar. El error revierte todo y sube a Express como 500
+        throw new Error(`No se pudo releer la devolucion ${input.idCambio} recien anulada`);
+      }
+      return detalle;
+    }, LIMITES_TRANSACCION_DEVOLUCION);
+  } catch (errorCapturado) {
+    if (esEsperaDeTransaccionVencida(errorCapturado)) {
+      throw crearErrorDevolucionSimultanea();
+    }
+    throw errorCapturado;
+  }
+}
+
+/**
+ * Bloquea la fila del documento (`FOR UPDATE`) y lo lee, junto con sus renglones, si hay alguna caja abierta y el estado del
+ * usuario del token, todo en UNA sentencia (los renglones, la caja y el usuario son subconsultas: no suman viajes).
+ * El bloqueo se toma antes de leer el estado: una anulacion simultanea queda esperando y, al liberarse, esta lectura ya ve
+ * el documento ANULADO. Si no existe el documento no devuelve ninguna fila y el service responde el 404.
+ * Los NUMERIC salen con `::text`; el instante sale en UTC con `to_char` a milisegundos, y como el limite del plazo es un
+ * numero entero de milisegundos, comparar el texto truncado da lo mismo que comparar la columna.
+ * El saldo neto sale de `construirSqlSaldoNeto`, la misma definicion que usan los lectores.
+ */
+async function bloquearYLeerDocumentoAnulable(
+  transaccion: ClienteTransaccion,
+  idCambio: number,
+  idUsuario: number,
+): Promise<{ documento: DevolucionAnulable | null; hayCajaAbierta: boolean; estadoUsuario: string | null }> {
+  const filas = await transaccion.$queryRaw<FilaDocumentoAnulable[]>(Prisma.sql`
+    SELECT c.id_cambio,
+           c.estado::text AS estado,
+           c.con_renglones,
+           to_char(c.fecha_hora AT TIME ZONE 'UTC', ${FORMATO_INSTANTE_UTC}) AS fecha_hora_texto,
+           ${construirSqlSaldoNeto("c")} AS saldo_neto_texto,
+           EXISTS (SELECT 1 FROM public.sesiones_caja s WHERE s.estado = 'ABIERTA') AS hay_caja_abierta,
+           (SELECT u.estado::text FROM public.usuarios u WHERE u.id_usuario = ${idUsuario}) AS estado_usuario,
+           (
+             SELECT COALESCE(json_agg(json_build_object(
+                      'idProductoStockIngresado', r.id_producto_stock_ingresado,
+                      'cantidadStockIngresado', r.cantidad_stock_ingresado::text
+                    ) ORDER BY r.orden), '[]'::json)
+             FROM public.renglones_devueltos r
+             WHERE r.id_cambio = c.id_cambio
+           ) AS renglones_devueltos_json,
+           (
+             SELECT COALESCE(json_agg(json_build_object(
+                      'idProducto', r.id_producto,
+                      'cantidad', r.cantidad::text
+                    ) ORDER BY r.orden), '[]'::json)
+             FROM public.renglones_entregados r
+             WHERE r.id_cambio = c.id_cambio
+           ) AS renglones_entregados_json
+    FROM public.cambios_mercaderia c
+    WHERE c.id_cambio = ${idCambio}
+    FOR UPDATE OF c
+  `);
+  const fila = filas[0];
+  if (fila === undefined) {
+    return { documento: null, hayCajaAbierta: false, estadoUsuario: null };
+  }
+
+  const devueltos = exigirArreglo<JsonIngresoAlStock>(fila.renglones_devueltos_json, "renglones_devueltos_json");
+  const entregados = exigirArreglo<JsonEgresoDelStock>(fila.renglones_entregados_json, "renglones_entregados_json");
+  return {
+    hayCajaAbierta: fila.hay_caja_abierta,
+    estadoUsuario: fila.estado_usuario,
+    documento: {
+      idCambio: Number(fila.id_cambio),
+      estado: convertirEstado(fila.estado),
+      conRenglones: fila.con_renglones,
+      fechaHora: new Date(fila.fecha_hora_texto),
+      saldoNeto: aDecimal(fila.saldo_neto_texto),
+      renglonesDevueltos: devueltos.map((renglon) => ({
+        idProductoStockIngresado: Number(renglon.idProductoStockIngresado),
+        cantidadStockIngresado: aDecimal(renglon.cantidadStockIngresado),
+      })),
+      renglonesEntregados: entregados.map((renglon) => ({
+        idProducto: Number(renglon.idProducto),
+        cantidad: aDecimal(renglon.cantidad),
+      })),
+    },
+  };
+}
+
+/**
+ * Bloquea y lee, en una sola sentencia, el stock de los productos que la reversion va a tocar, en orden ascendente de
+ * `id_producto`: dos documentos simultaneos que comparten productos toman las filas en el mismo orden y no se traban entre si.
+ * Usa `FOR NO KEY UPDATE` por el mismo motivo que el alta: lo unico que se escribe es `stock_fisico`, que no es clave.
+ * Sin productos no consulta nada.
+ */
+async function bloquearYLeerStockDeProductos(
+  transaccion: ClienteTransaccion,
+  idsProductos: number[],
+): Promise<StockDeProducto[]> {
+  if (idsProductos.length === 0) {
+    return [];
+  }
+  const filas = await transaccion.$queryRaw<FilaStockDeProducto[]>(Prisma.sql`
+    SELECT p.id_producto, p.nombre, p.stock_fisico::text AS stock_fisico
+    FROM public.productos p
+    WHERE p.id_producto IN (${Prisma.join(idsProductos)})
+    ORDER BY p.id_producto
+    FOR NO KEY UPDATE OF p
+  `);
+  return filas.map((fila) => ({
+    idProducto: Number(fila.id_producto),
+    nombre: fila.nombre,
+    stockFisico: aDecimal(fila.stock_fisico),
+  }));
+}
+
+/**
+ * Aplica la reversion de stock en una sola sentencia (un viaje, sin importar cuantos productos). Las filas ya estan
+ * bloqueadas por `bloquearYLeerStockDeProductos`, asi que el orden dentro del UPDATE no puede generar deadlocks. La guarda
+ * `stock + delta >= 0` es la ultima barrera (la verificacion ya la hizo con el stock bloqueado): si no actualiza todas las
+ * filas, se aborta con 409 y el rollback deshace tambien el cambio de estado.
+ * Copia la sentencia de `aplicarMovimientosDeStock` del alta, que no se toca; su unificacion es deuda registrada.
+ */
+async function aplicarReversionDeStock(
+  transaccion: ClienteTransaccion,
+  movimientos: ReadonlyArray<MovimientoDeStock>,
+): Promise<void> {
+  if (movimientos.length === 0) {
+    return;
+  }
+  const valores = movimientos.map(
+    (movimiento) => Prisma.sql`(${movimiento.idProducto}::integer, ${movimiento.delta.toFixed(3)}::numeric)`,
+  );
+  const actualizados = await transaccion.$executeRaw(Prisma.sql`
+    UPDATE public.productos AS producto
+    SET stock_fisico = producto.stock_fisico + valores.delta
+    FROM (VALUES ${Prisma.join(valores)}) AS valores (id_producto, delta)
+    WHERE producto.id_producto = valores.id_producto
+      AND producto.stock_fisico + valores.delta >= 0
+  `);
+  if (actualizados !== movimientos.length) {
+    throw crearErrorStockInsuficienteParaRevertirDevolucion();
+  }
 }

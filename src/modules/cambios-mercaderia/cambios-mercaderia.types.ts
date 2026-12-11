@@ -539,6 +539,8 @@ export type CambioAnulable = {
   idCambio: number;
   /** Cualquier estado: el service rechaza ANULADO. */
   estado: EstadoCambioHistorial;
+  /** Verdadero en una devolución con renglones: esta ruta solo revertiría el stock de su primer renglón, así que la rechaza. */
+  conRenglones: boolean;
   /** Origen de la ventana de anulación. */
   fechaHora: Date;
   /** Si es mayor a 0, el cambio cobró saldo y su anulación exige una caja abierta. */

@@ -36,6 +36,8 @@ import {
 } from "../modules/deudores/deudores.schemas.js";
 import { CODIGOS_ERROR_DEVOLUCION } from "../modules/devoluciones/devoluciones.errors.js";
 import {
+  anularDevolucionCuerpoSchema,
+  anularDevolucionParametrosSchema,
   consultarDevolucionSchema,
   consultarHistorialDevolucionesSchema,
   MAXIMO_RENGLONES_POR_LADO,
@@ -1436,6 +1438,18 @@ const referenciaUsuario = {
   required: ["idUsuario", "nombre"],
 };
 
+/** `fechaHoraLimiteModificacion` de los lectores de devoluciones y de la respuesta de su anulación (ver `DevolucionConsultada`). */
+const propiedadFechaHoraLimiteModificacionDevolucion = {
+  type: "string",
+  format: "date-time",
+  nullable: true,
+  example: "2026-12-09T14:18:11.123Z",
+  description:
+    "Hasta cuándo se puede anular: `fechaHora` más 15 minutos (el instante exacto todavía permite anular). Nulo si el documento está ANULADO. " +
+    "El front lo compara con `fechaHoraServidor`. Es una ayuda de pantalla: la regla la aplica `POST /api/devoluciones/{idCambio}/anulacion`. " +
+    "El 201 de `POST /api/devoluciones` no trae este campo",
+};
+
 /** Respuesta exitosa de `GET /api/devoluciones` (ver `ConsultarHistorialDevolucionesResponse`). */
 const historialDevolucionesConsultado = {
   type: "object",
@@ -1450,6 +1464,7 @@ const historialDevolucionesConsultado = {
           idCambio: { type: "integer", example: 90, description: "Es el `idCambio` de siempre: sirve en `GET /api/devoluciones/{idCambio}`" },
           fechaHora: { type: "string", format: "date-time", example: "2026-12-09T14:03:11.123Z" },
           estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
+          fechaHoraLimiteModificacion: propiedadFechaHoraLimiteModificacionDevolucion,
           idVentaOriginal: { type: "integer", nullable: true, example: 205, description: "Nulo solo en cambios anteriores sin ticket vinculado" },
           numeroComprobanteVentaOriginal: { type: "string", nullable: true, example: "CMP-00000205" },
           tipo: propiedadTipoDevolucionConsultada,
@@ -1466,6 +1481,7 @@ const historialDevolucionesConsultado = {
           "idCambio",
           "fechaHora",
           "estado",
+          "fechaHoraLimiteModificacion",
           "idVentaOriginal",
           "numeroComprobanteVentaOriginal",
           "tipo",
@@ -1506,6 +1522,7 @@ const devolucionConsultada = {
         idCambio: { type: "integer", example: 90 },
         fechaHora: { type: "string", format: "date-time", example: "2026-12-09T14:03:11.123Z" },
         estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
+        fechaHoraLimiteModificacion: propiedadFechaHoraLimiteModificacionDevolucion,
         tipo: propiedadTipoDevolucionConsultada,
         ventaOriginal: {
           type: "object",
@@ -1543,6 +1560,7 @@ const devolucionConsultada = {
         "idCambio",
         "fechaHora",
         "estado",
+        "fechaHoraLimiteModificacion",
         "tipo",
         "ventaOriginal",
         "valorDevueltoTotal",
@@ -1793,6 +1811,55 @@ const cambioAnulado = {
     },
   },
   required: ["exito", "mensaje", "fechaHoraServidor", "cambio"],
+};
+
+// --- ANULACIÓN DE UNA DEVOLUCIÓN ---
+
+// El parámetro de la anulación se deriva de su esquema Zod real (hoy es el mismo que el del detalle)
+const esquemaAnulacionDevolucionParametros = z.toJSONSchema(anularDevolucionParametrosSchema, { io: "input", target: "draft-7" });
+const parametroIdCambioAnulacionDevolucion = {
+  name: "idCambio",
+  in: "path",
+  required: true,
+  description: `Id de la devolución a anular: entero positivo (máximo ${ID_CAMBIO_MAXIMO}), el \`idCambio\` que devuelve el historial de devoluciones.`,
+  schema: (esquemaAnulacionDevolucionParametros.properties ?? {}).idCambio,
+};
+
+/** Respuesta 403 de negocio de la anulación de una devolución: la ventana de 15 minutos venció. */
+const plazoVencidoDevolucion = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: false },
+    mensaje: {
+      type: "string",
+      example: "No se puede anular la devolución: pasaron más de 15 minutos desde que se registró",
+    },
+    codigo: { type: "string", enum: ["PLAZO_VENCIDO"], example: "PLAZO_VENCIDO" },
+  },
+  required: ["exito", "mensaje", "codigo"],
+};
+
+/** Respuesta exitosa de `POST /api/devoluciones/{idCambio}/anulacion` (ver `AnularDevolucionResponse`). */
+const devolucionAnulada = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    mensaje: {
+      type: "string",
+      example: "Devolución anulada, stock revertido y saldo cobrado revertido",
+      description:
+        "Con saldo neto positivo: \"Devolución anulada, stock revertido y saldo cobrado revertido\". " +
+        "Con saldo neto negativo: \"Devolución anulada, stock revertido y reembolso revertido\". Con saldo neto 0: \"Devolución anulada y stock revertido\"",
+    },
+    fechaHoraServidor: { type: "string", format: "date-time", description: "Hora del servidor al responder (ISO 8601)" },
+    devolucion: {
+      ...devolucionConsultada.properties.devolucion,
+      description:
+        "El mismo contenido que `GET /api/devoluciones/{idCambio}` (releído dentro de la misma transacción de la anulación), " +
+        "ya con `estado` ANULADO, `fechaHoraLimiteModificacion` nulo y `anulacion` completa (fecha, usuario que anuló y motivo)",
+    },
+  },
+  required: ["exito", "mensaje", "fechaHoraServidor", "devolucion"],
 };
 
 // --- HISTORIAL DE CAMBIOS ---
@@ -3676,7 +3743,8 @@ export const openapiDocument = {
           "y `GET /api/ventas/{idVenta}` la devuelve completa, con el usuario (nula en una venta no anulada o anulada antes de que se registrara). " +
           "Una venta `ANULADA` no se puede anular de nuevo (la auditoría original no se modifica) ni cobrar (409). " +
           "Una venta con al menos un cambio de mercadería `ACTIVO` vinculado no se puede anular (409 `VENTA_CON_CAMBIOS`, sin modificar la venta ni el stock): " +
-          "primero hay que anular esas devoluciones con `POST /api/cambios-mercaderia/{idCambio}/anulacion`. Los cambios `ANULADO` no bloquean. " +
+          "primero hay que anular esas devoluciones: las devoluciones con renglones (`POST /api/devoluciones`) con `POST /api/devoluciones/{idCambio}/anulacion` " +
+          "y los cambios y reembolsos anteriores con `POST /api/cambios-mercaderia/{idCambio}/anulacion`. Los cambios `ANULADO` no bloquean. " +
           "Ante pedidos simultáneos sobre la misma venta (dos anulaciones, un cobro y una anulación, o el alta de un cambio y una anulación) solo uno gana y el otro responde 409. " +
           "Orden de evaluación: 400, 404, 409 (ya anulada), 409 (fiado con cobros: `FIADO_CON_COBROS`), 403 (ventana vencida), " +
           "409 (con devoluciones activas: `VENTA_CON_CAMBIOS`), 409 (sin caja abierta).",
@@ -3929,6 +3997,7 @@ export const openapiDocument = {
           "Los documentos anteriores no guardan el saldo neto: se deriva de sus columnas (un cambio es un ingreso de su saldo y un reembolso, una salida de su monto reembolsado). " +
           "Los filtros son opcionales y se combinan con AND; un parámetro vacío (por ejemplo `estado=`) es 400. Una página fuera de rango devuelve 200 con lista vacía. " +
           "Los nombres de medio de pago y de usuario son los vigentes. No incluye costos. Solo lectura, en una transacción de lectura consistente: 2 sentencias por pedido (la página con sus agregados y el total), sin una consulta por documento. " +
+          "`fechaHoraLimiteModificacion` es la fecha del documento más 15 minutos (nulo en los anulados) y la raíz trae `fechaHoraServidor` para evaluarlo con la hora del servidor; se calcula sin consultas extra. " +
           "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
         parameters: parametrosHistorialDevoluciones,
         responses: {
@@ -3978,7 +4047,7 @@ export const openapiDocument = {
           "Si otra operación en curso impide tomar los bloqueos a tiempo, 409 `DEVOLUCION_SIMULTANEA`: no se guardó nada y se puede reintentar. " +
           "**Respuesta:** `devolucion` trae el documento con sus renglones, `tipo` (`CAMBIO`, `REEMBOLSO` o `MIXTO`, derivado), los valores, `saldoNeto`, `movimientoCaja` y `pago`. " +
           "Su `idCambio` es el de siempre: el documento también aparece en `GET /api/cambios-mercaderia/{idCambio}` y en el historial. " +
-          "**Anulación:** una devolución con renglones no se anula con `POST /api/cambios-mercaderia/{idCambio}/anulacion` (la base lo impide); la anulación llega en otra entrega. " +
+          "**Anulación:** una devolución con renglones se anula con `POST /api/devoluciones/{idCambio}/anulacion`, no con `POST /api/cambios-mercaderia/{idCambio}/anulacion` (esa ruta responde 409 `DEVOLUCION_CON_RENGLONES`). " +
           "**Errores:** todos traen `codigo`, legible por máquina. " +
           "Orden de evaluación: 400 (formato), 404 (productos devueltos y entregados, venta), 400 (entregado inactivo, cantidades, bolsa abierta y peso), 409 (estado de la venta, fiada), " +
           "400 (producto ausente en el ticket), 409 (cantidad, monto), 400 (entregado no cubre el cambio), medio de pago y efectivo (400, 404), 409 (sin caja abierta), 409 (stock insuficiente). " +
@@ -4071,6 +4140,7 @@ export const openapiDocument = {
           "Detalle de un documento de devolución, en cualquier estado: encabezado (fecha, estado, tipo, venta original con su comprobante, `saldoNeto` y `sentidoSaldoNeto`, medio de pago, `montoRecibido`, `vuelto`, caja, vendedor y, si está anulado, la auditoría de anulación), " +
           "`renglonesDevueltos` (producto, cantidad, bolsa abierta y peso, resolución, motivo, valor prorrateado y el producto y la cantidad que recibieron el stock) y `renglonesEntregados` (producto, cantidad, precio unitario y subtotal), cada lado por `orden`. " +
           "Sirve igual para los documentos nuevos y para los de cambios y reembolsos anteriores, que se leen por los renglones que rellenó la migración (`motivoCambio` puede ser nulo en estos últimos). " +
+          "`fechaHoraLimiteModificacion` es la fecha del documento más 15 minutos (nulo si está ANULADO) y la raíz trae `fechaHoraServidor` para evaluarlo con la hora del servidor. " +
           "No devuelve costos: el costo congelado no sale de la base. Los nombres son los vigentes. Solo lectura: una sola sentencia, sin bloqueos. " +
           "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
         parameters: [parametroIdCambioDevolucion],
@@ -4088,6 +4158,77 @@ export const openapiDocument = {
             content: { "application/json": { schema: cambioInexistente } },
           },
           ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/devoluciones/{idCambio}/anulacion": {
+      post: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Anular una devolución con renglones y revertir su stock",
+        description:
+          "Anula una devolución en estado `ACTIVO` creada por `POST /api/devoluciones`, dentro de una ventana de 15 minutos contada desde su `fechaHora` " +
+          "(el instante exacto del límite todavía permite anular); el reloj es el del servidor, tomado una sola vez por operación. " +
+          "Es una baja lógica: el documento pasa a `ANULADO` y no se borra ni se edita ningún renglón, precio ni cantidad. " +
+          "**Stock:** en la misma transacción se revierte, producto por producto, exactamente lo que hizo el alta, calculado desde los renglones guardados: " +
+          "se descuenta lo que ingresó (`cantidadStockIngresado` en `idProductoStockIngresado`: unidades, o los kilos del granel con bolsa abierta) y se repone lo entregado. " +
+          "Si un mismo producto figura en ambos lados se aplica solo el neto, y un producto con neto 0 no se toca. " +
+          "El descuento tiene guarda: si el stock de un producto ya no alcanza (por ejemplo, lo devuelto ya se vendió), 409 `STOCK_INSUFICIENTE_PARA_REVERTIR` y no queda nada escrito. " +
+          "**Caja:** un documento con saldo neto distinto de 0 (se cobró o se devolvió dinero) exige alguna caja abierta (409 `SIN_CAJA_ABIERTA`; cualquiera, no hace falta la del documento); " +
+          "con saldo neto 0 no la exige. No se escribe ningún contramovimiento ni se modifica el saldo de la caja: el saldo neto del documento deja de contar por su estado. " +
+          "No se escriben movimientos de stock. " +
+          "**Auditoría:** queda en el mismo UPDATE que cambia el estado: quién (el usuario del token, que debe existir y estar activo; un `idUsuario` en el body se ignora), " +
+          "cuándo (el mismo reloj del servidor) y por qué (`motivo`, texto de 1 a 200 caracteres, recortado). " +
+          "Una devolución anulada deja de contar en lo ya devuelto del ticket (esa cantidad vuelve a estar disponible) y deja de bloquear la anulación de la venta. " +
+          "Ante dos anulaciones simultáneas del mismo documento solo una gana y la otra responde 409 `CAMBIO_YA_ANULADO`. " +
+          "**Documentos anteriores:** un cambio o reembolso anterior a las devoluciones con renglones (`conRenglones` falso) no se anula acá: responde 409 `DEVOLUCION_SIN_RENGLONES` " +
+          "y el mensaje indica `POST /api/cambios-mercaderia/{idCambio}/anulacion`. " +
+          "**Respuesta:** `devolucion` es el mismo documento que `GET /api/devoluciones/{idCambio}`, releído dentro de la misma transacción, ya `ANULADO`, con `fechaHoraLimiteModificacion` nulo y `anulacion` completa. " +
+          "Todos los errores de negocio y de validación traen `codigo`. " +
+          "Orden de evaluación: 400 (formato), 404 (no existe), 409 (documento anterior), 409 (ya anulada), 403 (plazo vencido), 409 (sin caja abierta), 409 (stock insuficiente para revertir). " +
+          "Las operaciones simultáneas se serializan bloqueando primero el documento y después los productos en orden de id (sin bloquear la venta); " +
+          "si otra operación impide tomar los bloqueos a tiempo, 409 `DEVOLUCION_SIMULTANEA` sin escribir nada. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE).",
+        parameters: [parametroIdCambioAnulacionDevolucion],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              // `io: "input"` describe lo que el cliente envía, no el resultado ya transformado
+              schema: z.toJSONSchema(anularDevolucionCuerpoSchema, { io: "input", target: "draft-7" }),
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Devolución anulada, stock revertido y auditoría registrada",
+            content: { "application/json": { schema: devolucionAnulada } },
+          },
+          "400": {
+            description:
+              "`idCambio` inválido, o `motivo` ausente, vacío, solo espacios, que no es texto o de más de 200 caracteres " +
+              "(se valida antes de consultar el documento): `codigo` `DATOS_INVALIDOS`; o el usuario del token está inactivo (sin `codigo`)",
+            content: { "application/json": { schema: { oneOf: [errorValidacionAnulacionCambio, errorNegocioDevolucion] } } },
+          },
+          "401": respuestasProteccion["401"],
+          "403": {
+            description:
+              "`PLAZO_VENCIDO`: pasaron más de 15 minutos desde el registro de la devolución (mensaje propio de negocio, con `codigo`). " +
+              "También responde 403, con otro mensaje y sin `codigo`, si el rol del usuario no está permitido",
+            content: { "application/json": { schema: plazoVencidoDevolucion } },
+          },
+          "404": {
+            description: "El documento no existe (`CAMBIO_NO_ENCONTRADO`) o el usuario del token no existe (sin `codigo`)",
+            content: { "application/json": { schema: cambioInexistente } },
+          },
+          "409": {
+            description:
+              "El documento es anterior a las devoluciones con renglones (`DEVOLUCION_SIN_RENGLONES`, con el mensaje que indica la ruta vieja); " +
+              "ya está ANULADO o lo anuló otra operación a la vez (`CAMBIO_YA_ANULADO`); tiene saldo neto distinto de 0 y no hay ninguna caja abierta (`SIN_CAJA_ABIERTA`); " +
+              "no alcanza el stock para revertirlo (`STOCK_INSUFICIENTE_PARA_REVERTIR`) " +
+              "u otras operaciones en curso sobre los mismos productos (`DEVOLUCION_SIMULTANEA`)",
+            content: { "application/json": { schema: errorNegocioDevolucion } },
+          },
         },
       },
     },
@@ -4110,9 +4251,11 @@ export const openapiDocument = {
           "Un cambio anulado deja de contar en lo ya devuelto del ticket (vuelve a quedar disponible esa cantidad), en `cantidadYaDevuelta` y en `cantidadCambiosActivos` de las ventas, " +
           "y en el historial pasa a figurar con `estado` ANULADO y `fechaHoraLimiteModificacion` nulo. " +
           "Ante dos anulaciones simultáneas del mismo cambio solo una gana y la otra responde 409 `CAMBIO_YA_ANULADO`. " +
+          "**Devoluciones con renglones:** si el documento es una devolución con renglones (creada por `POST /api/devoluciones`) responde 409 `DEVOLUCION_CON_RENGLONES` " +
+          "sin escribir nada, antes de cualquier otra regla salvo la existencia del documento: se anula con `POST /api/devoluciones/{idCambio}/anulacion`. " +
           "La respuesta trae el mismo cambio completo que el detalle, con los datos de envío de la venta vinculada en `ventaVinculada`. " +
           "Todos los errores de negocio y de validación traen `codigo`. " +
-          "Orden de evaluación: 400, 404, 409 (ya anulado), 403 (ventana vencida), 409 (sin caja abierta), 409 (stock insuficiente para revertir). " +
+          "Orden de evaluación: 400, 404, 409 (devolución con renglones), 409 (ya anulado), 403 (ventana vencida), 409 (sin caja abierta), 409 (stock insuficiente para revertir). " +
           "**Edición ágil (modificar un cambio):** no hay un endpoint aparte. El front anula con este endpoint, consulta el detalle " +
           "con `GET /api/cambios-mercaderia/{idCambio}` (que sigue funcionando sobre un cambio `ANULADO`) y vuelve a registrar el cambio " +
           "con `POST /api/cambios-mercaderia`. Son llamadas independientes: si la última falla, el cambio original queda anulado. " +
@@ -4151,7 +4294,8 @@ export const openapiDocument = {
           },
           "409": {
             description:
-              "El cambio ya está ANULADO o lo anuló otra operación a la vez (`CAMBIO_YA_ANULADO`); es un reembolso o tuvo saldo cobrado y no hay ninguna caja abierta (`SIN_CAJA_ABIERTA`); " +
+              "El documento es una devolución con renglones (`DEVOLUCION_CON_RENGLONES`): se anula en `POST /api/devoluciones/{idCambio}/anulacion`; " +
+              "el cambio ya está ANULADO o lo anuló otra operación a la vez (`CAMBIO_YA_ANULADO`); es un reembolso o tuvo saldo cobrado y no hay ninguna caja abierta (`SIN_CAJA_ABIERTA`); " +
               "o no alcanza el stock para revertirlo (`STOCK_INSUFICIENTE_PARA_REVERTIR`)",
             content: { "application/json": { schema: errorNegocioCambio } },
           },

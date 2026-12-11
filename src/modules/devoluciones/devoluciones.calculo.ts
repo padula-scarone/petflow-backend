@@ -25,6 +25,7 @@ import {
   crearErrorSinCajaParaDevolucion,
   crearErrorSinMontoDevolvible,
   crearErrorStockInsuficienteDevolucion,
+  crearErrorStockInsuficienteParaRevertirDevolucion,
 } from "./devoluciones.errors.js";
 import type {
   DevolucionCalculada,
@@ -37,6 +38,7 @@ import type {
   RenglonDevueltoCuerpo,
   RenglonEntregadoCalculado,
   ResolucionDevolucion,
+  StockDeProducto,
   TipoDevolucion,
 } from "./devoluciones.types.js";
 
@@ -417,4 +419,69 @@ export function determinarTipoDevolucion(resoluciones: ResolucionDevolucion[]): 
     return "MIXTO";
   }
   return hayReembolso ? "REEMBOLSO" : "CAMBIO";
+}
+
+// --- REVERSION DE STOCK (ANULACION) ---
+
+/**
+ * Calcula los cambios de stock que deshacen una devolucion: es la inversa exacta de `calcularMovimientosDeStock`. Lo que
+ * ingreso con lo devuelto se descuenta y lo entregado se repone, con UN movimiento neto por producto.
+ * Se deriva de los renglones guardados (lo que realmente ingreso, por ejemplo los kilos del granel de una bolsa abierta) y
+ * nunca de las columnas espejo del encabezado, que solo reflejan el primer renglon, ni del peso unitario actual, que pudo
+ * cambiar desde el alta.
+ * Va por el neto y no renglon por renglon porque el alta guardo el neto: con el mismo producto en ambos lados solo importa
+ * que el stock final no quede negativo, y aplicar un solo movimiento hace que el resultado no dependa del orden.
+ * La acumulacion esta duplicada a proposito respecto del alta (para no tocarla); `delta` de cada producto es exactamente
+ * el opuesto del que calcula `calcularMovimientosDeStock` sobre los mismos renglones.
+ * @param devueltos Renglones devueltos del documento: solo se usa el producto que recibio el stock y cuanto recibio.
+ * @param entregados Renglones entregados del documento: solo se usa el producto y la cantidad.
+ * @returns Los movimientos con diferencia distinta de cero, ordenados por `idProducto` ascendente (el orden de bloqueo).
+ */
+export function calcularReversionDeStock(
+  devueltos: ReadonlyArray<Pick<RenglonDevueltoCalculado, "idProductoStockIngresado" | "cantidadStockIngresado">>,
+  entregados: ReadonlyArray<Pick<RenglonEntregadoCalculado, "idProducto" | "cantidad">>,
+): MovimientoDeStock[] {
+  const ingresos = new Map<number, Decimal>();
+  for (const renglon of devueltos) {
+    const acumulado = ingresos.get(renglon.idProductoStockIngresado) ?? new Decimal(0);
+    ingresos.set(renglon.idProductoStockIngresado, acumulado.plus(renglon.cantidadStockIngresado));
+  }
+  const egresos = new Map<number, Decimal>();
+  for (const renglon of entregados) {
+    const acumulado = egresos.get(renglon.idProducto) ?? new Decimal(0);
+    egresos.set(renglon.idProducto, acumulado.plus(renglon.cantidad));
+  }
+
+  // Orden fijo por producto: el mismo en el que el repositorio bloquea las filas
+  const idsProductos = [...new Set([...ingresos.keys(), ...egresos.keys()])].sort((primero, segundo) => primero - segundo);
+  const movimientos: MovimientoDeStock[] = [];
+  for (const idProducto of idsProductos) {
+    // El alta sumo lo ingresado y resto lo entregado: aca se repone lo entregado y se descuenta lo ingresado
+    const delta = (egresos.get(idProducto) ?? new Decimal(0)).minus(ingresos.get(idProducto) ?? new Decimal(0));
+    if (!delta.isZero()) {
+      movimientos.push({ idProducto, delta });
+    }
+  }
+  return movimientos;
+}
+
+/**
+ * Verifica que aplicar la reversion no deje ningun stock negativo (el stock ya esta bloqueado: no puede cambiar hasta el
+ * fin de la transaccion). Solo un movimiento negativo puede fallar; si el mismo producto esta en ambos lados, el movimiento
+ * ya es el neto, asi que solo se rechaza si el stock final quedaria por debajo de cero.
+ * @param movimientos Movimientos de la reversion (`calcularReversionDeStock`).
+ * @param stocks Stock de cada producto con movimiento, leido con su fila bloqueada.
+ * @throws {ErrorNegocioDevolucion} 409 `STOCK_INSUFICIENTE_PARA_REVERTIR` con el producto y la cantidad que faltaria descontar.
+ */
+export function verificarStockParaRevertir(movimientos: ReadonlyArray<MovimientoDeStock>, stocks: ReadonlyArray<StockDeProducto>): void {
+  for (const movimiento of movimientos) {
+    const stock = stocks.find((candidato) => candidato.idProducto === movimiento.idProducto);
+    if (stock === undefined) {
+      // Inalcanzable: las claves foraneas de los renglones hacia `productos` son RESTRICT, asi que el producto existe
+      throw new Error(`No se pudo leer el stock del producto ${movimiento.idProducto} para revertir la devolucion`);
+    }
+    if (stock.stockFisico.plus(movimiento.delta).isNegative()) {
+      throw crearErrorStockInsuficienteParaRevertirDevolucion(stock.nombre, movimiento.delta.abs().toFixed(3));
+    }
+  }
 }
