@@ -84,6 +84,15 @@ enum EstadoCambio {
   @@map("estado_cambio")
 }
 
+// Que se hace con un producto devuelto dentro de una devolucion con renglones: se cambia por otro (CAMBIO) o se devuelve el dinero (REEMBOLSO).
+// El tipo del documento no se guarda: se deriva de las resoluciones de sus renglones (CAMBIO, REEMBOLSO o MIXTO)
+enum ResolucionDevolucion {
+  CAMBIO
+  REEMBOLSO
+
+  @@map("resolucion_devolucion")
+}
+
 // 1. SEGURIDAD Y CAJA
 model Usuario {
   idUsuario    Int            @id @default(autoincrement()) @map("id_usuario")
@@ -180,6 +189,9 @@ model Producto {
   cambiosDevueltos      CambioMercaderia[] @relation("CambioProductoDevuelto")
   cambiosStockIngresado CambioMercaderia[] @relation("CambioProductoStockIngresado")
   cambiosEntregados     CambioMercaderia[] @relation("CambioProductoEntregado")
+  renglonesDevueltos        RenglonDevuelto[]  @relation("RenglonDevueltoProducto")
+  renglonesStockIngresado   RenglonDevuelto[]  @relation("RenglonDevueltoProductoStockIngresado")
+  renglonesEntregados       RenglonEntregado[] @relation("RenglonEntregadoProducto")
   // Acciones declaradas porque, al ser opcional, Prisma asumiria SetNull y la base tiene Restrict
   usuarioBaja           Usuario?           @relation("ProductoUsuarioBaja", fields: [idUsuarioBaja], references: [idUsuario], onDelete: Restrict, onUpdate: Cascade, map: "productos_id_usuario_baja_fkey")
   proveedores           ProductoProveedor[]
@@ -355,6 +367,14 @@ model CambioMercaderia {
   idUsuarioAnulacion              Int?         @map("id_usuario_anulacion")
   motivoAnulacion                 String?      @map("motivo_anulacion") @db.VarChar(200)
 
+  // Devolucion con renglones (#72). true = documento del modelo nuevo: sus productos viven en renglones_devueltos y
+  // renglones_entregados, y las columnas por producto de arriba son solo un espejo del primer renglon (la base las exige NOT NULL).
+  // false = fila del modelo anterior (tambien las que sigan creando las rutas de cambios y reembolsos)
+  conRenglones                    Boolean      @default(false) @map("con_renglones")
+  // Movimiento neto de caja con signo: positivo = ingreso, negativo = salida (entregado - devuelto). Nulo en las filas anteriores:
+  // alli se deduce de saldoResultante (ingreso) o de montoReembolsado (salida). El CHECK cambios_mercaderia_con_renglones_check lo exige en las nuevas
+  saldoNeto                       Decimal?     @map("saldo_neto") @db.Decimal(12, 2)
+
   ventaOriginal     Venta?      @relation(fields: [idVentaOriginal], references: [idVenta])
   usuario           Usuario     @relation(fields: [idUsuario], references: [idUsuario])
   // Quien anulo el cambio (puede ser distinto del vendedor). Replica el nombre de FK que ya existe en la base
@@ -366,10 +386,71 @@ model CambioMercaderia {
   productoEntregado Producto?   @relation("CambioProductoEntregado", fields: [idProductoEntregado], references: [idProducto], onDelete: Restrict, onUpdate: Cascade)
   medioPago         MedioPago?  @relation(fields: [idMedioPago], references: [idMedioPago])
   movimientosStock  MovimientoStock[]
+  renglonesDevueltos  RenglonDevuelto[]
+  renglonesEntregados RenglonEntregado[]
 
   @@index([fechaHora])
   @@index([idVentaOriginal])
   @@map("cambios_mercaderia")
+}
+
+// 4.1 RENGLONES DE LA DEVOLUCION (#72)
+// Las dos tablas se crean a mano en Supabase (con RLS activo); Prisma solo las mapea. Los nombres de FK, unicos e indices son los de la base.
+// Existen en la base y NO se declaran aqui (Prisma no los modela): los CHECK de cantidad > 0, de valor >= 0, de peso con bolsa abierta
+// y de largo del motivo, el CHECK cambios_mercaderia_tipo_check (ahora con la salida `con_renglones`), cambios_mercaderia_con_renglones_check
+// y el trigger cambios_mercaderia_bloquear_anulacion_con_renglones (evita anular con la ruta vieja un documento con renglones).
+
+// Cada producto que devuelve el cliente, con su resolucion, su motivo y su valor prorrateado sobre lo pagado
+model RenglonDevuelto {
+  idRenglonDevuelto        Int                  @id @default(autoincrement()) @map("id_renglon_devuelto")
+  idCambio                 Int                  @map("id_cambio")
+  // Posicion del renglon en el pedido: la valuacion y la respuesta siguen este orden
+  orden                    Int                  @db.SmallInt
+  idProducto               Int                  @map("id_producto")
+  // Unidades devueltas; con bolsa abierta son bolsas enteras
+  cantidad                 Decimal              @db.Decimal(10, 3)
+  esBolsaAbierta           Boolean              @default(false) @map("es_bolsa_abierta")
+  // Kilos devueltos. No nulo si y solo si es bolsa abierta (CHECK)
+  pesoDevuelto             Decimal?             @map("peso_devuelto") @db.Decimal(10, 3)
+  resolucion               ResolucionDevolucion
+  // Nulo solo en las filas rellenadas desde cambios anteriores sin motivo
+  motivo                   String?              @db.VarChar(200)
+  // Precio unitario del producto en la venta de origen (con bolsa abierta, el de la bolsa)
+  precioUnitario           Decimal              @map("precio_unitario") @db.Decimal(10, 2)
+  // Lo realmente pagado que corresponde a este renglon (descuentos y recargos incluidos)
+  valorProrrateado         Decimal              @map("valor_prorrateado") @db.Decimal(12, 2)
+  // Producto cuyo stock recibio el ingreso: el mismo, o su granel si es bolsa abierta
+  idProductoStockIngresado Int                  @map("id_producto_stock_ingresado")
+  // Unidades del producto ingresado, o kilos si ingreso a granel. Se guarda para revertir con exactitud
+  cantidadStockIngresado   Decimal              @map("cantidad_stock_ingresado") @db.Decimal(10, 3)
+
+  cambio                   CambioMercaderia @relation(fields: [idCambio], references: [idCambio], onDelete: Restrict, onUpdate: Cascade, map: "renglones_devueltos_id_cambio_fkey")
+  producto                 Producto         @relation("RenglonDevueltoProducto", fields: [idProducto], references: [idProducto], onDelete: Restrict, onUpdate: Cascade, map: "renglones_devueltos_id_producto_fkey")
+  productoStockIngresado   Producto         @relation("RenglonDevueltoProductoStockIngresado", fields: [idProductoStockIngresado], references: [idProducto], onDelete: Restrict, onUpdate: Cascade, map: "renglones_devueltos_id_producto_stock_ingresado_fkey")
+
+  // Un producto una sola vez por documento
+  @@unique([idCambio, idProducto], map: "renglones_devueltos_id_cambio_id_producto_key")
+  @@index([idProducto], map: "renglones_devueltos_id_producto_idx")
+  @@map("renglones_devueltos")
+}
+
+// Cada producto que se lleva el cliente, al precio de lista vigente en el momento
+model RenglonEntregado {
+  idRenglonEntregado     Int     @id @default(autoincrement()) @map("id_renglon_entregado")
+  idCambio               Int     @map("id_cambio")
+  orden                  Int     @db.SmallInt
+  idProducto             Int     @map("id_producto")
+  cantidad               Decimal @db.Decimal(10, 3)
+  precioUnitario         Decimal @map("precio_unitario") @db.Decimal(10, 2)
+  costoUnitarioCongelado Decimal @map("costo_unitario_congelado") @db.Decimal(10, 2)
+  subtotal               Decimal @db.Decimal(12, 2)
+
+  cambio   CambioMercaderia @relation(fields: [idCambio], references: [idCambio], onDelete: Restrict, onUpdate: Cascade, map: "renglones_entregados_id_cambio_fkey")
+  producto Producto         @relation("RenglonEntregadoProducto", fields: [idProducto], references: [idProducto], onDelete: Restrict, onUpdate: Cascade, map: "renglones_entregados_id_producto_fkey")
+
+  @@unique([idCambio, idProducto], map: "renglones_entregados_id_cambio_id_producto_key")
+  @@index([idProducto], map: "renglones_entregados_id_producto_idx")
+  @@map("renglones_entregados")
 }
 
 // 5. DEUDORES
