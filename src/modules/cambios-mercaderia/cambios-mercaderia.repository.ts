@@ -322,6 +322,7 @@ export async function anularCambioAtomico(
       select: {
         idCambio: true,
         estado: true,
+        conRenglones: true,
         fechaHora: true,
         saldoResultante: true,
         montoReembolsado: true,
@@ -339,6 +340,7 @@ export async function anularCambioAtomico(
         : {
             idCambio: cambioLeido.idCambio,
             estado: cambioLeido.estado,
+            conRenglones: cambioLeido.conRenglones,
             fechaHora: cambioLeido.fechaHora,
             saldoResultante: aDecimal(cambioLeido.saldoResultante),
             montoReembolsado: cambioLeido.montoReembolsado === null ? null : aDecimal(cambioLeido.montoReembolsado),

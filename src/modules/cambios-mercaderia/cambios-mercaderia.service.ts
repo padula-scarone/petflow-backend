@@ -9,6 +9,7 @@ import {
 } from "../ventas/ventas.service.js";
 import type { TipoMedioPago } from "../ventas/ventas.types.js";
 import {
+  crearErrorAnularCambioConRenglones,
   crearErrorBolsaAbiertaNoPermitida,
   crearErrorCambioConRenglones,
   crearErrorCambioNoEncontrado,
@@ -895,7 +896,8 @@ function construirMensajeAnulacion(cambio: CambioDetalleLeido): string {
 /**
  * Aplica las reglas de negocio de la anulación de un cambio sin acceder a la base de datos ni al reloj.
  * Es pura a propósito: así se prueba con datos de ejemplo sin conectarse a Supabase.
- * El orden de las comprobaciones es parte del contrato: 404, 409 (ya anulado), 403 (ventana), 409 (sin caja).
+ * El orden de las comprobaciones es parte del contrato: 404, 409 (devolución con renglones), 409 (ya anulado), 403 (ventana),
+ * 409 (sin caja).
  * El stock insuficiente para revertir lo resuelve el repositorio después, con una guarda atómica.
  * @param input Entrada validada de la anulación (solo se usa el id del cambio; el motivo y el usuario los persiste el repositorio).
  * @param cambio Cambio leído de la BD, o `null` si no existe.
@@ -903,8 +905,8 @@ function construirMensajeAnulacion(cambio: CambioDetalleLeido): string {
  * @param hayCajaAbierta Si existe al menos una sesión de caja abierta (cualquiera, no hace falta la del cambio).
  * @returns El límite de la ventana, el instante de la anulación y los movimientos de stock a aplicar, para que el
  * repositorio condicione la transición y registre la auditoría con ese mismo instante.
- * @throws {ErrorNegocioCambio} Cambio inexistente (404), ya anulado (409), ventana vencida (403) o
- * reembolso o cambio con saldo cobrado sin caja abierta (409). Se lanza como objeto puro, no como Error.
+ * @throws {ErrorNegocioCambio} Cambio inexistente (404), devolución con renglones (409 `DEVOLUCION_CON_RENGLONES`), ya anulado
+ * (409), ventana vencida (403) o reembolso o cambio con saldo cobrado sin caja abierta (409). Se lanza como objeto puro, no como Error.
  */
 export function evaluarAnulacionCambio(
   input: AnularCambioInput,
@@ -914,6 +916,11 @@ export function evaluarAnulacionCambio(
 ): DecisionAnulacionCambio {
   if (cambio === null) {
     throw crearErrorCambioNoEncontrado(input.idCambio);
+  }
+  // Candado en código (antes lo hacía un trigger de la base): esta ruta solo conoce el espejo del primer renglón y revertiría
+  // solo ese stock. Va antes de cualquier escritura y después del 404, igual que en el detalle
+  if (cambio.conRenglones) {
+    throw crearErrorAnularCambioConRenglones(cambio.idCambio);
   }
   if (cambio.estado === "ANULADO") {
     throw crearErrorCambioYaAnulado(cambio.idCambio);
