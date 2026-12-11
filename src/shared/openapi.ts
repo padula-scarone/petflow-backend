@@ -2350,9 +2350,10 @@ const descripcionesParametrosDeudores: Record<string, string> = {
   pagina: `Número de página, entero entre 1 y ${PAGINA_MAXIMA}. Por defecto 1.`,
   cantidadPorPagina: `Filas por página, entero entre 1 y ${CANTIDAD_POR_PAGINA_MAXIMA}. Por defecto ${CANTIDAD_POR_PAGINA_PREDETERMINADA}.`,
   busqueda:
-    `Texto contenido en el nombre completo o en el DNI (máximo ${BUSQUEDA_DEUDORES_LONGITUD_MAXIMA} caracteres), sin distinguir mayúsculas. ` +
-    "Se recortan los espacios de los extremos. Coincidencia parcial, no exacta. Vacío o ausente equivale a no filtrar. " +
-    "Los caracteres `%` y `_` actúan como comodines.",
+    `Texto contenido en el nombre completo o en el DNI (máximo ${BUSQUEDA_DEUDORES_LONGITUD_MAXIMA} caracteres), sin distinguir mayúsculas ni tildes: ` +
+    "`gomez` encuentra a `Gómez` y al revés, y la `ñ` y la `ü` se tratan como `n` y `u` (`munoz` encuentra a `Muñoz`). " +
+    "Se recortan los espacios de los extremos y el texto se normaliza a NFC. Coincidencia parcial, no exacta. Vacío o ausente equivale a no filtrar. " +
+    "Los caracteres `%` y `_` actúan como comodines. No admite el carácter nulo (400).",
 };
 
 // Los parámetros se derivan del esquema Zod real, igual que los del historial, para que no se desactualicen
@@ -4308,7 +4309,7 @@ export const openapiDocument = {
         security: [{ bearerAuth: [] }],
         summary: "Buscar deudores (paginado)",
         description:
-          "Alimenta el buscador de deudores. `busqueda` coincide de forma parcial, sin distinguir mayúsculas, con el nombre completo o con el DNI; " +
+          "Alimenta el buscador de deudores. `busqueda` coincide de forma parcial, sin distinguir mayúsculas ni tildes, con el nombre completo o con el DNI; " +
           "vacía o ausente devuelve todos. Orden fijo: nombre completo ascendente con desempate por id ascendente " +
           "(el orden alfabético depende de la intercalación de la base). Una página fuera de rango devuelve 200 con lista vacía. " +
           "La lista y el total salen de la misma foto de la base. Solo lectura. " +
@@ -4320,7 +4321,7 @@ export const openapiDocument = {
             content: { "application/json": { schema: deudoresConsultados } },
           },
           "400": {
-            description: "Parámetros de consulta inválidos (formato, rango o `busqueda` de más de 100 caracteres)",
+            description: "Parámetros de consulta inválidos (formato, rango, o `busqueda` de más de 100 caracteres, repetida o con el carácter nulo)",
             content: { "application/json": { schema: errorValidacionConsulta } },
           },
           ...respuestasProteccion,

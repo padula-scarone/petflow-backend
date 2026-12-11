@@ -1,6 +1,14 @@
-import type { Prisma } from "../../generated/prisma/client.js";
+import { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../shared/prisma.js";
-import type { DatosDeudor, Deudor, FiltroDeudores, PaginaDeudores, ResultadoGuardarDeudor } from "./deudores.types.js";
+import type {
+  DatosDeudor,
+  Deudor,
+  FilaSqlDeudor,
+  FilaSqlTotalDeudores,
+  FiltroDeudores,
+  PaginaDeudores,
+  ResultadoGuardarDeudor,
+} from "./deudores.types.js";
 
 // --- CONSTANTES ---
 
@@ -100,31 +108,45 @@ export async function actualizarDeudorPorId(idDeudor: number, datos: DatosDeudor
 // --- BÚSQUEDA PAGINADA ---
 
 /**
- * Traduce el filtro a la condición de Prisma: el texto debe aparecer en el nombre o en el DNI.
- * Es el mismo criterio que `textoCliente` del historial: `contains` sin distinguir mayúsculas, donde `%` y `_`
- * actúan como comodines de LIKE. Sin texto no se filtra.
+ * Traduce el filtro a la condición SQL: el texto debe aparecer en el nombre o en el DNI, sin distinguir
+ * mayúsculas ni tildes. Sin texto no se filtra (`Prisma.empty`).
+ * Los dos lados de la comparación pasan por `unaccent`, así "gomez", "Gómez" y "GÓMEZ" coinciden con "Gómez" y con
+ * "Gomez". Se compara en SQL y no quitando tildes en el service con `normalize("NFD")`: ese truco solo serviría si la
+ * columna también estuviera normalizada, y los datos se guardan con sus tildes. `unaccent` también pliega la ñ a n
+ * y la ü a u ("munoz" encuentra "Muñoz").
+ * La función va calificada con su esquema (`extensions`, el de Supabase): no se depende del `search_path`.
+ * El texto viaja como parámetro (`Prisma.sql` convierte cada `${}` en `$n`), nunca concatenado al SQL. El patrón
+ * `%texto%` se arma en JavaScript y es un único parámetro. `%` y `_` del texto siguen actuando como comodines
+ * de `ILIKE`, igual que antes (no se escapan).
+ * La usan la consulta de la página y la del total, por eso los dos filtran igual.
  */
-function construirCondicionDeudores(filtro: FiltroDeudores): Prisma.DeudorWhereInput {
+function construirCondicionDeudores(filtro: FiltroDeudores): Prisma.Sql {
   if (filtro.busqueda === undefined) {
-    return {};
+    return Prisma.empty;
   }
-  return {
-    OR: [
-      { nombreCompleto: { contains: filtro.busqueda, mode: "insensitive" } },
-      { dni: { contains: filtro.busqueda, mode: "insensitive" } },
-    ],
-  };
+  const patron = `%${filtro.busqueda}%`;
+  return Prisma.sql`WHERE (
+    extensions.unaccent(nombre_completo) ILIKE extensions.unaccent(${patron}::text)
+    OR extensions.unaccent(dni) ILIKE extensions.unaccent(${patron}::text)
+  )`;
 }
 
 /**
  * Busca una página de deudores y el total que cumple el filtro.
+ * Es SQL propio (`$queryRaw`) porque Prisma no puede aplicar `unaccent` a una columna; la consulta es de una sola
+ * tabla, así que se resuelve toda en SQL y quedan 2 sentencias, las mismas que antes (`findMany` y `count`).
+ * Todas las tablas van calificadas con `public`: en la base existe una copia de `deudores` en el esquema `respaldo_2511`.
  * Orden fijo: nombre ascendente con desempate por id ascendente; sin desempate la paginación podría repetir
- * o saltarse filas que comparten nombre. El orden alfabético depende de la intercalación de la base.
- * La lista y el total se leen en una transacción `RepeatableRead` con el mismo `where`: salen de la misma foto
+ * o saltarse filas que comparten nombre. El orden alfabético depende de la intercalación de la base (no se aplica
+ * `unaccent` al orden: sigue siendo el de siempre).
+ * La lista y el total se leen en una transacción `RepeatableRead` con la misma condición: salen de la misma foto
  * de la base, como en el historial. No hay lecturas dependientes, así que alcanza la forma de arreglo.
+ * `id_deudor` es `integer` y llega como número; el conteo es `bigint` y por eso va `::int`.
+ * TypeScript no valida los nombres de tablas y columnas: si la base cambia, fallan al ejecutar.
  * @param filtro Filtro ya traducido.
  * @param desplazamiento Cantidad de filas a saltar.
  * @param cantidadPorPagina Cantidad máxima de filas a devolver.
+ * @throws Los errores de Prisma (por ejemplo, la extensión `unaccent` ausente), que terminan en 500.
  */
 export async function buscarPaginaDeudores(
   filtro: FiltroDeudores,
@@ -133,19 +155,32 @@ export async function buscarPaginaDeudores(
 ): Promise<PaginaDeudores> {
   const condicion = construirCondicionDeudores(filtro);
 
-  const [filas, totalRegistros] = await prisma.$transaction(
+  const [filas, totales] = await prisma.$transaction(
     [
-      prisma.deudor.findMany({
-        where: condicion,
-        orderBy: [{ nombreCompleto: "asc" }, { idDeudor: "asc" }],
-        skip: desplazamiento,
-        take: cantidadPorPagina,
-        select: SELECCION_DEUDOR,
-      }),
-      prisma.deudor.count({ where: condicion }),
+      prisma.$queryRaw<FilaSqlDeudor[]>(Prisma.sql`
+        SELECT id_deudor, nombre_completo, telefono, dni
+        FROM public.deudores
+        ${condicion}
+        ORDER BY nombre_completo ASC, id_deudor ASC
+        LIMIT ${cantidadPorPagina} OFFSET ${desplazamiento}
+      `),
+      prisma.$queryRaw<FilaSqlTotalDeudores[]>(Prisma.sql`
+        SELECT count(*)::int AS total FROM public.deudores ${condicion}
+      `),
     ],
     { isolationLevel: "RepeatableRead" },
   );
 
-  return { filas, totalRegistros };
+  return {
+    // Mismas cuatro claves y mismo orden que el `select` de Prisma: el JSON de la respuesta no cambia
+    filas: filas.map(
+      (fila): Deudor => ({
+        idDeudor: fila.id_deudor,
+        nombreCompleto: fila.nombre_completo,
+        telefono: fila.telefono,
+        dni: fila.dni,
+      }),
+    ),
+    totalRegistros: totales[0]?.total ?? 0,
+  };
 }

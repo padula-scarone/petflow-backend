@@ -23,8 +23,21 @@ export type ConsultarDeudoresInput = z.infer<typeof consultarDeudoresSchema>;
 
 /** Filtro de la búsqueda ya traducido a lo que consulta el repository. Solo se incluye lo presente. */
 export type FiltroDeudores = {
-  /** Texto a buscar dentro del nombre o del DNI, sin distinguir mayúsculas. Nunca viene vacío. */
+  /** Texto a buscar dentro del nombre o del DNI, sin distinguir mayúsculas ni tildes. Ya viene en NFC y nunca vacío. */
   busqueda?: string;
+};
+
+/** Fila de la consulta SQL de la página de deudores, con los nombres físicos de las columnas. */
+export type FilaSqlDeudor = {
+  id_deudor: number;
+  nombre_completo: string;
+  telefono: string;
+  dni: string;
+};
+
+/** Fila de la consulta SQL del total de deudores que cumplen el filtro. */
+export type FilaSqlTotalDeudores = {
+  total: number;
 };
 
 /** Página de deudores tal como la devuelve el repository. */

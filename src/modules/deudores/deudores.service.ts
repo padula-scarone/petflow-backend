@@ -83,13 +83,15 @@ export async function actualizarDeudor(entrada: ActualizarDeudorInput): Promise<
 /**
  * Traduce la query al filtro del repository. Una búsqueda vacía tras el recorte equivale a no filtrar
  * (el front la manda así cuando el campo está limpio), igual que `textoCliente` en el historial de ventas.
+ * El texto llega ya normalizado a NFC y sin carácter nulo (lo garantiza el esquema); la comparación sin tildes
+ * ni mayúsculas la resuelve la consulta del repository.
  */
 export function calcularFiltroDeudores(consulta: ConsultarDeudoresInput): FiltroDeudores {
   return consulta.busqueda !== undefined && consulta.busqueda !== "" ? { busqueda: consulta.busqueda } : {};
 }
 
 /**
- * Consulta una página de deudores por nombre o DNI.
+ * Consulta una página de deudores por nombre o DNI, sin distinguir mayúsculas ni tildes.
  * @param consulta Query ya validada por Zod (con los valores por defecto aplicados).
  * @returns Los deudores de la página y los metadatos de paginación. Una página fuera de rango devuelve lista vacía.
  */
