@@ -5,6 +5,7 @@ import {
   enteroDesdeTexto,
   PAGINA_MAXIMA,
 } from "../ventas/ventas.schemas.js";
+import { textoLibre } from "../inventario/inventario.texto.js";
 
 // --- CONSTANTES ---
 
@@ -57,13 +58,19 @@ export const datosDeudorSchema = z.object({
 /**
  * Contrato de entrada de `GET /api/deudores` (query params, todos opcionales).
  * Los valores llegan como texto; la conversión a número es estricta (ver `enteroDesdeTexto` de ventas).
- * `busqueda` coincide de forma parcial, sin distinguir mayúsculas, con el nombre o el DNI; si queda vacía
+ * `busqueda` coincide de forma parcial, sin distinguir mayúsculas ni tildes, con el nombre o el DNI; si queda vacía
  * tras el recorte equivale a no filtrar (lo resuelve el service, igual que `textoCliente` en el historial).
+ * Usa `textoLibre` de Inventario: rechaza el carácter nulo (PostgreSQL no lo admite y daría 500), normaliza a NFC
+ * y recorta, en ese orden, y el largo máximo se mide sobre el texto ya normalizado. Con NFC una tilde escrita como
+ * letra única o como letra más marca combinante llega igual a la consulta. Lo que ignora las tildes es `unaccent`
+ * en el repository, no este esquema.
  */
 export const consultarDeudoresSchema = z.object({
   pagina: enteroDesdeTexto(1, PAGINA_MAXIMA).default(1),
   cantidadPorPagina: enteroDesdeTexto(1, CANTIDAD_POR_PAGINA_MAXIMA).default(CANTIDAD_POR_PAGINA_PREDETERMINADA),
-  busqueda: z.string().trim().max(BUSQUEDA_LONGITUD_MAXIMA).optional(),
+  busqueda: textoLibre("La búsqueda debe ser un único texto", "La búsqueda")
+    .max(BUSQUEDA_LONGITUD_MAXIMA, `La búsqueda admite hasta ${BUSQUEDA_LONGITUD_MAXIMA} caracteres`)
+    .optional(),
 });
 
 // --- EDICIÓN DE UN DEUDOR: PARÁMETRO DE RUTA ---
