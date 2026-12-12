@@ -2,8 +2,8 @@
 
 /**
  * Tiempo máximo, en milisegundos, de las transacciones interactivas que compiten por la fila de una venta: el alta de un
- * cambio de mercadería, el alta de un reembolso, el alta de una devolución con renglones y la anulación de la venta
- * (opción `timeout` de `prisma.$transaction`).
+ * cambio de mercadería, el alta de un reembolso, el alta de una devolución con renglones, la anulación de la venta y la
+ * anulación de un cobro de fiados (opción `timeout` de `prisma.$transaction`).
  *
  * Por qué no alcanza el predeterminado de Prisma (5 s): ante dos pedidos simultáneos sobre la misma venta, el segundo
  * espera el bloqueo mientras corre SU propio tiempo, así que gasta lo que tarda el primero más lo suyo. Con unos 230 ms por

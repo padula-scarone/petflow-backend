@@ -2840,7 +2840,7 @@ const conflictoCobro = {
   ],
 };
 
-/** 409 de Liquidar Fiado y de la anulación (baja) sobre un fiado que ya tiene cobros de deudor. */
+/** 409 de Liquidar Fiado (fiado con cobros de deudor ACTIVOS) y de la anulación (baja) de un fiado con cobros de cualquier estado. */
 const fiadoConCobros = crearEsquemaErrorConCodigo(
   CODIGO_FIADO_CON_COBROS,
   "El fiado 12 ya tiene cobros registrados: no se puede cobrar por completo",
@@ -4050,8 +4050,9 @@ export const openapiDocument = {
           },
           "409": {
             description:
-              "La venta no está PENDIENTE_PAGO, no hay una caja abierta, se detectó un doble cobro, o el fiado ya tiene cobros de deudor " +
-              "(`FIADO_CON_COBROS`: un fiado con cobros parciales se salda desde su cuenta corriente, no se liquida por completo)",
+              "La venta no está PENDIENTE_PAGO, no hay una caja abierta, se detectó un doble cobro, o el fiado tiene cobros de deudor " +
+              "`ACTIVOS` (`FIADO_CON_COBROS`: un fiado con cobros parciales se salda desde su cuenta corriente, no se liquida por " +
+              "completo; los cobros anulados no cuentan)",
             content: {
               "application/json": {
                 schema: { oneOf: [errorNegocio, fiadoConCobros] },
@@ -4848,8 +4849,8 @@ export const openapiDocument = {
           },
           "400": {
             description:
-              "`idCobroDeudor` inválido, o `motivo` ausente, vacío, solo espacios, que no es texto o de más de 200 caracteres " +
-              "(sin `codigo`). También, con solo `mensaje`, si el usuario de la sesión está inactivo",
+              "`idCobroDeudor` inválido, o `motivo` ausente, vacío, solo espacios, que no es texto, de más de 200 caracteres " +
+              "o con el carácter nulo (sin `codigo`). También, con solo `mensaje`, si el usuario de la sesión está inactivo",
             content: { "application/json": { schema: errorValidacionAnulacionCobro } },
           },
           "401": respuestasProteccion["401"],

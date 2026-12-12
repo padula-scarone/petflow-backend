@@ -1,14 +1,16 @@
 import { z } from "zod";
 import { Decimal } from "../../shared/decimal.js";
 import { ID_DEUDOR_MAXIMO } from "../deudores/deudores.schemas.js";
+// Deuda técnica: `textoLibre` es de inventario y ya lo usa deudores; debería vivir en `shared`
+import { textoLibre } from "../inventario/inventario.texto.js";
 import {
-  anularVentaCuerpoSchema,
   CANTIDAD_POR_PAGINA_MAXIMA,
   CANTIDAD_POR_PAGINA_PREDETERMINADA,
   conDecimalesMaximos,
   enteroDesdeTexto,
   ID_VENTA_MAXIMO,
   MONTO_RECIBIDO_MAXIMO,
+  MOTIVO_ANULACION_LONGITUD_MAXIMA,
   PAGINA_MAXIMA,
   pagoConMontoRecibidoSchema,
   validarMediosNoRepetidos,
@@ -129,11 +131,17 @@ export const consultarCobroSchema = z.object({
 export const anularCobroParametrosSchema = consultarCobroSchema;
 
 /**
- * Contrato de entrada del body de la anulacion de un cobro: `motivo` obligatorio, de 1 a 200 caracteres tras recortar.
- * Es el mismo esquema de la anulacion de ventas (mismas columnas VARCHAR(200)). Las claves desconocidas (por ejemplo
- * `idUsuario`) se descartan: quien anula sale siempre del token.
+ * Contrato de entrada del body de la anulacion de un cobro: `motivo` obligatorio, de 1 a 200 caracteres tras recortar
+ * (columna VARCHAR(200), el mismo largo que en la anulacion de ventas). Usa `textoLibre`: rechaza el caracter nulo
+ * (PostgreSQL no lo admite y daria 500), normaliza a NFC y recorta. No es el esquema de la anulacion de ventas porque
+ * aquel todavia no rechaza ese caracter. Las claves desconocidas (por ejemplo `idUsuario`) se descartan: quien anula
+ * sale siempre del token.
  */
-export const anularCobroCuerpoSchema = anularVentaCuerpoSchema;
+export const anularCobroCuerpoSchema = z.object({
+  motivo: textoLibre("El motivo de la anulación es obligatorio y debe ser texto", "El motivo de la anulación")
+    .min(1, "El motivo de la anulación no puede estar vacío")
+    .max(MOTIVO_ANULACION_LONGITUD_MAXIMA, `El motivo de la anulación admite hasta ${MOTIVO_ANULACION_LONGITUD_MAXIMA} caracteres`),
+});
 
 // ===== COBRO DE FIADOS DE UN DEUDOR =====
 

@@ -632,7 +632,7 @@ export function evaluarAnulacionCobro(
   // Los renglones que ya estan anulados (los habra cuando se anule una venta) no se tocan ni cuentan para nada
   const activos = cobro.renglones
     .filter((renglon) => renglon.estado === "ACTIVO")
-    .sort((a, b) => a.idDetalle - b.idDetalle);
+    .sort((primerRenglon, segundoRenglon) => primerRenglon.idDetalle - segundoRenglon.idDetalle);
 
   // Solo importan las devoluciones de las ventas que volverian a quedar pendientes: las que este cobro habia saldado
   const aReabrir = activos.filter((renglon) => renglon.estadoVenta === "COMPLETADA");

@@ -4,6 +4,7 @@ import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto } from "../../shared/fecha-calendario.js";
 import { convertirRenglonCobroLeido, SELECCION_RENGLON_COBRO } from "../../shared/pagos-fiado.js";
 import { prisma } from "../../shared/prisma.js";
+import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import { construirCondicionCambiosActivos } from "../cambios-mercaderia/cambios-mercaderia.repository.js";
 import { crearErrorNegocio } from "../ventas/ventas.errors.js";
 import {
@@ -1044,6 +1045,8 @@ async function leerCobroParaAnular(transaccion: Prisma.TransactionClient, input:
  * Cada UPDATE se condiciona al estado anterior y verifica cuantas filas cambio; si no es lo esperado, se revierte todo.
  * No toca `pagos_cobro_deudor`, `monto_recibido`, `vuelto` ni el saldo de la caja: lo revertido queda en su propia tabla.
  * La caja se lee sin bloquear porque hoy nada la cierra; el cierre de caja, cuando exista, tendra que bloquearla.
+ * Usa el limite compartido de las transacciones que compiten por una venta (15 s), para que esperar a un cobro, un cambio
+ * o una devolucion de esas ventas no la haga vencer.
  * @param input Cobro de la ruta, motivo y usuario del token.
  * @param evaluar Reglas de negocio, ejecutadas dentro de la transaccion con datos recien leidos.
  * @returns Lo decidido y los fiados pendientes que le quedan al deudor.
@@ -1063,7 +1066,7 @@ export async function anularCobroAtomico(input: AnularCobroInput, evaluar: Evalu
           ORDER BY id_venta
           FOR UPDATE
         `);
-        await transaccion.$queryRaw(Prisma.sql`
+        const cobroBloqueado = await transaccion.$queryRaw<Array<{ id_cobro_deudor: number }>>(Prisma.sql`
           SELECT id_cobro_deudor
           FROM public.cobros_deudor
           WHERE id_cobro_deudor = ${input.idCobroDeudor}
@@ -1074,7 +1077,10 @@ export async function anularCobroAtomico(input: AnularCobroInput, evaluar: Evalu
         // --- LECTURA ---
         // Siempre DESPUES de bloquear: en READ COMMITTED cada sentencia ya ve lo que confirmo quien tenia el bloqueo antes
         const fila = await leerCobroParaAnular(transaccion, input);
-        const cobro = fila.idCobroDeudor === null ? null : convertirCobroAnulable(fila, fila.idCobroDeudor);
+        // Sin fila bloqueada el cobro no existe para esta operacion, aunque la lectura siguiente lo encontrara (creado en el
+        // medio): anularlo seria hacerlo sin bloqueo. Las reglas responden 404, despues de las del usuario
+        const cobro =
+          cobroBloqueado.length === 0 || fila.idCobroDeudor === null ? null : convertirCobroAnulable(fila, fila.idCobroDeudor);
 
         if (cobro !== null) {
           const cambios = await transaccion.cambioMercaderia.findMany({
@@ -1152,7 +1158,7 @@ export async function anularCobroAtomico(input: AnularCobroInput, evaluar: Evalu
 
         return { decision, fiadosPendientesDespues: pendientesDespues.map(convertirFiadoLeido) };
       },
-      { timeout: TIEMPO_MAXIMO_TRANSACCION_COBRO_MS, maxWait: ESPERA_MAXIMA_CONEXION_ANULACION_MS },
+      { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS, maxWait: ESPERA_MAXIMA_CONEXION_ANULACION_MS },
     );
   } catch (errorCapturado) {
     // Igual que en el cobro: un bloqueo que no se libero a tiempo o un conflicto abortado por la base no guarda nada
