@@ -685,6 +685,43 @@ DROP FUNCTION IF EXISTS public.bloquear_anulacion_con_renglones();
 - **Texto propuesto para el SSOT** (no se agregó nada sin autorización de Nahuel): "Anulación de una devolución con renglones: se puede anular dentro de los 15 minutos posteriores a su registro, con un motivo, por cualquier vendedor, gestor comercial o gerente. Al anularla, el stock vuelve a quedar como antes de la devolución (se descuenta lo que ingresó y se repone lo que se entregó) y el documento deja de contar como devuelto en el ticket. Si la devolución movió dinero (saldo distinto de cero) se exige una caja abierta; no se registra un contramovimiento: el saldo de la devolución deja de contar. Si el stock ya no alcanza para revertirla, no se anula. Las devoluciones anteriores a los renglones se anulan por la ruta de cambios."
 - **Huecos del SSOT:** no define la anulación de un documento mixto ni qué pasa con la caja cuando el saldo neto es 0 (se decidió no exigirla); tampoco el orden de evaluación entre plazo, caja y stock.
 
+# Ventas: estado de los cobros y pagos de cada fiado (#81)
+Es el **paso 1 de 3** de la reforma de cobros anulables. **Este issue no anula nada**: deja listos el modelo y las lecturas para el front. Con los datos actuales todo cobro y todo renglón está `ACTIVO`, `anulacion` sale `null` y ningún comportamiento existente cambia. **La anulación de cobros llega en los issues siguientes** (`evaluarAnulacionCobro` y los endpoints); hasta entonces siguen valiendo las reglas vigentes de las secciones anteriores.
+
+## Modelo (`prisma/schema.prisma`)
+- **Enums:** `EstadoCobroDeudor` (`ACTIVO`, `ANULADO`; `estado_cobro_deudor`) y `OrigenAnulacionCobro` (`COBRO`: se anuló el cobro completo; `VENTA`: se anuló la venta a la que se aplicaba; `origen_anulacion_cobro`).
+- **`cobros_deudor`:** `estado` (default `ACTIVO`), `fecha_hora_anulacion`, `id_usuario_anulacion` y `motivo_anulacion` (relación `CobroUsuarioAnulacion`).
+- **`detalles_cobro_deudor`** (el renglón: lo aplicado a un fiado en un cobro): las mismas cuatro columnas más `origen_anulacion` (relación `DetalleCobroUsuarioAnulacion`) y el índice `(id_venta, estado)`.
+- **Tabla nueva `reversiones_pago_cobro_deudor`:** por cada par renglón y pago, lo que se revirtió (`monto_base`, `monto_final`). Única por `(id_detalle_cobro_deudor, id_pago_cobro_deudor)`. El neto de un medio es `pagos_cobro_deudor.monto_*` menos la suma de sus reversiones. Hoy está vacía.
+- **Se crean a mano en Supabase** (con RLS en la tabla nueva): Prisma solo los mapea. Las FK nuevas son `ON UPDATE CASCADE ON DELETE RESTRICT`.
+- **CHECK que Prisma no modela** (existen en la base; están en un comentario del esquema): `cobros_deudor_anulacion_check` (ACTIVO exige fecha, usuario y motivo nulos; ANULADO exige los tres y un motivo no vacío), `detalles_cobro_deudor_anulacion_check` (lo mismo, y `origen_anulacion` nulo con ACTIVO y no nulo con ANULADO) y `monto_base >= 0` y `monto_final >= 0` en las reversiones.
+
+## Cálculos: solo cuentan los renglones ACTIVOS
+Un renglón `ANULADO` no suma a lo cobrado. Filtran `ACTIVO`: `SELECCION_FIADO` y la suma del saldo (SQL de `cuentas-corrientes.repository.ts`, con el filtro en el `ON` del `LEFT JOIN` y no en el `WHERE`, para no perder los fiados sin cobros), `tieneCobros` de los fiados adeudados y el candado de `liquidarFiadoAtomico` (cuenta y recheck). **Traen todos a propósito:** `anularVentaAtomica` (no se tocó), los candados de cambios y devoluciones (haber sido fiada no cambia porque se anule un cobro) y el resumen del historial.
+
+- **`esVentaFiada`** (`src/shared/es-fiado.ts`, compartida por cambios y devoluciones): fiado si `idDeudor !== null`, `clienteReferencia !== null` o hay algún renglón de cobro **de cualquier estado**.
+- **`calcularMontosFiado`** (`ventas.service.ts`, pura): no fiado o `ANULADA` → `null`/`null`; `COMPLETADA` → importe adeudado y `"0.00"`; `PENDIENTE_PAGO` → lo cobrado (solo ACTIVOS) y lo que falta.
+
+## Lecturas nuevas y ampliadas
+Todas con `estado` por pago y, si corresponde, `anulacion { fechaHora, motivo, usuario, origen }`. Forma común en `src/shared/pagos-fiado.ts` (`SELECCION_RENGLON_COBRO`, `armarPagosFiado`, `construirPagoFiado`, `calcularLimiteAnulacionCobro`).
+
+| Lectura | Qué suma |
+|---|---|
+| `GET /api/ventas` (historial) | `esFiado`, `montoPagado`, `montoFaltante`. Una consulta `groupBy` por página (venta y estado), sin N+1 |
+| `GET /api/ventas/:idVenta` (detalle) | lo mismo y `pagosFiado[]` (los cobros del fiado, activos y anulados). Un fiado liquidado con Liquidar Fiado no deja renglones: trae **una línea sintética** sin recibo (`idCobroDeudor` y `numeroRecibo` nulos, `fechaHora` = `fechaHoraPago`, `monto` = suma de las porciones base de `pagos`, límite nulo). En una venta de contado, `[]` |
+| `GET /api/cuentas-corrientes/:idDeudor` (estado de cuenta) | `pagos[]` con los mismos campos y los anulados incluidos, y `cantidadFiadosSaldados` en la raíz. **`yaPagado`, `falta` y el saldo cuentan solo ACTIVOS: el front no debe sumar `pagos[]` a ciegas** |
+| `GET /api/cuentas-corrientes/:idDeudor/fiados-saldados` (nueva) | Fiados `COMPLETADA` del deudor, paginados (`pagina`, `cantidadPorPagina`), más recientes primero (`fechaHoraPago` e `idVenta` descendentes). 404 `DEUDOR_NO_ENCONTRADO` antes de paginar; los `pagos[]` de la página salen de una sola consulta anidada. Los tres roles, solo lectura. Declarada antes de `/:idDeudor` |
+| `GET /api/cuentas-corrientes/cobros/:idCobroDeudor` (recibo) | `cobro.estado`, `cobro.anulacion`, `cobro.fechaHoraLimiteAnulacion`, `fiados[].estado` y `anulacion`, y `pagos[].montoBaseRevertido` y `montoFinalRevertido`. **El 201 del cobro no cambia** (`PagoDeRecibo` es un tipo aparte). Se lee en una transacción `RepeatableRead`: un cobro deja de ser inmutable |
+
+- **Límite de anulación:** `fechaHoraLimiteAnulacion` = `fechaHora` del cobro + `LIMITE_MINUTOS_ANULACION` (15), nulo si el cobro o el renglón están `ANULADO` y en la línea sintética. `calcularLimiteAnulacionCobro` recibe los minutos como parámetro (`shared/` no importa de los módulos) y **cambia junto con la regla pura `evaluarAnulacionCobro` del issue siguiente**, que usará la misma constante.
+- **Sin códigos de error nuevos.** `CODIGOS_ERROR_COBRO` se desestructura por posición: los códigos nuevos van al final.
+- **Importes:** `Decimal` en todo; los mensajes de error no llevan DNI, teléfono ni nombre.
+
+## Verificación y deuda de #81
+- **Hecho (sin base, sin servidor y sin `.env`):** `prisma validate`, `prisma generate` y `tsc --noEmit` verdes en cada commit; carga de `openapi.ts` con la ruta nueva; script en memoria con `tsx` (fuera del repo) sobre las funciones puras: límite de anulación, línea sintética, `esVentaFiada` y `calcularMontosFiado`.
+- **Pendiente (lo hace Nahuel a mano):** probar las lecturas contra la base compartida y por HTTP. No hay framework de tests. **[A confirmar]** el comportamiento con datos reales hasta que se corra esa QA; no se ejecutó ninguna consulta contra la base.
+- **Fuera de alcance, sin corregir:** las frases de secciones anteriores "no hay anulación de cobros" y "los otros flujos responden 409 `FIADO_CON_COBROS`" siguen escritas como estaban: se corrigen cuando llegue la anulación.
+
 # Criterio sobre el SSOT
 - La fuente de verdad es `../petflow-workspace/SSOT.md`, pero no es una biblia: puede faltar algo o estar desactualizado. Se respeta salvo que Nahuel indique lo contrario.
 - Ante un hueco o una contradicción, no lo resuelvas en silencio: avisalo. Si es imprescindible para el front o el back y Nahuel lo autoriza, se actualiza primero el SSOT y después se desarrolla. Lo que no sea imprescindible no se desarrolla.

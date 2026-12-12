@@ -108,6 +108,9 @@ model Usuario {
   cambios      CambioMercaderia[]
   cambiosAnulados CambioMercaderia[] @relation("CambioUsuarioAnulacion")
   cobrosDeudor CobroDeudor[]
+  // Cobros y renglones de cobro que este usuario anulo (reforma de cobros, #81)
+  cobrosAnulados         CobroDeudor[]        @relation("CobroUsuarioAnulacion")
+  detallesCobroAnulados  DetalleCobroDeudor[] @relation("DetalleCobroUsuarioAnulacion")
   productosDadosDeBaja Producto[]          @relation("ProductoUsuarioBaja")
   ingresosMercaderia   IngresoMercaderia[] @relation("IngresoUsuarioRegistro")
   movimientosStock     MovimientoStock[]   @relation("MovimientoUsuarioRegistro")
@@ -485,10 +488,18 @@ model CobroDeudor {
   fechaHora     DateTime @default(now()) @map("fecha_hora") @db.Timestamptz(6)
   // Nulo hasta que se asigna el recibo (como el comprobante de las ventas)
   numeroRecibo  String?  @unique(map: "cobros_deudor_numero_recibo_key") @map("numero_recibo") @db.VarChar(30)
+  // Estado y auditoria de la anulacion (#81): ACTIVO sin auditoria, ANULADO con las tres columnas (lo exige un CHECK de la base)
+  estado             EstadoCobroDeudor @default(ACTIVO)
+  fechaHoraAnulacion DateTime?         @map("fecha_hora_anulacion") @db.Timestamptz(6)
+  idUsuarioAnulacion Int?              @map("id_usuario_anulacion")
+  motivoAnulacion    String?           @map("motivo_anulacion") @db.VarChar(200)
 
   deudor   Deudor      @relation(fields: [idDeudor], references: [idDeudor], onDelete: Restrict, onUpdate: Cascade, map: "cobros_deudor_id_deudor_fkey")
   caja     SesionCaja  @relation(fields: [idCaja], references: [idCaja], onDelete: Restrict, onUpdate: Cascade, map: "cobros_deudor_id_caja_fkey")
   usuario  Usuario     @relation(fields: [idUsuario], references: [idUsuario], onDelete: Restrict, onUpdate: Cascade, map: "cobros_deudor_id_usuario_fkey")
+  // Quien anulo el cobro (puede ser distinto de quien lo registro); relacion con nombre propio porque CobroDeudor ya apunta a Usuario por `usuario`.
+  // Acciones declaradas porque, al ser opcional, Prisma asumiria SetNull y la base tiene Restrict
+  usuarioAnulacion Usuario? @relation("CobroUsuarioAnulacion", fields: [idUsuarioAnulacion], references: [idUsuario], onDelete: Restrict, onUpdate: Cascade, map: "cobros_deudor_id_usuario_anulacion_fkey")
   detalles DetalleCobroDeudor[]
   pagos    PagoCobroDeudor[]
 
@@ -504,12 +515,23 @@ model DetalleCobroDeudor {
   idCobroDeudor        Int     @map("id_cobro_deudor")
   idVenta              Int     @map("id_venta")
   monto                Decimal @db.Decimal(12, 2)
+  // Estado y auditoria de la anulacion del renglon (#81). `yaPagado` suma solo los ACTIVO.
+  // origenAnulacion dice por que se anulo: COBRO (se anulo el cobro completo) o VENTA (se anulo la venta)
+  estado               EstadoCobroDeudor     @default(ACTIVO)
+  origenAnulacion      OrigenAnulacionCobro? @map("origen_anulacion")
+  fechaHoraAnulacion   DateTime?             @map("fecha_hora_anulacion") @db.Timestamptz(6)
+  idUsuarioAnulacion   Int?                  @map("id_usuario_anulacion")
+  motivoAnulacion      String?               @map("motivo_anulacion") @db.VarChar(200)
 
   cobro CobroDeudor @relation(fields: [idCobroDeudor], references: [idCobroDeudor], onDelete: Restrict, onUpdate: Cascade, map: "detalles_cobro_deudor_id_cobro_deudor_fkey")
   venta Venta       @relation(fields: [idVenta], references: [idVenta], onDelete: Restrict, onUpdate: Cascade, map: "detalles_cobro_deudor_id_venta_fkey")
+  // Quien anulo el renglon; nombre propio por el mismo motivo que `CobroDeudor.usuarioAnulacion`
+  usuarioAnulacion Usuario? @relation("DetalleCobroUsuarioAnulacion", fields: [idUsuarioAnulacion], references: [idUsuario], onDelete: Restrict, onUpdate: Cascade, map: "detalles_cobro_deudor_id_usuario_anulacion_fkey")
+  reversiones ReversionPagoCobroDeudor[]
 
   @@unique([idCobroDeudor, idVenta], map: "detalles_cobro_deudor_id_cobro_deudor_id_venta_key")
   @@index([idVenta], map: "detalles_cobro_deudor_id_venta_idx")
+  @@index([idVenta, estado], map: "detalles_cobro_deudor_id_venta_estado_idx")
   @@map("detalles_cobro_deudor")
 }
 
@@ -527,9 +549,52 @@ model PagoCobroDeudor {
 
   cobro     CobroDeudor @relation(fields: [idCobroDeudor], references: [idCobroDeudor], onDelete: Restrict, onUpdate: Cascade, map: "pagos_cobro_deudor_id_cobro_deudor_fkey")
   medioPago MedioPago   @relation(fields: [idMedioPago], references: [idMedioPago], onDelete: Restrict, onUpdate: Cascade, map: "pagos_cobro_deudor_id_medio_pago_fkey")
+  reversiones ReversionPagoCobroDeudor[]
 
   @@unique([idCobroDeudor, idMedioPago], map: "pagos_cobro_deudor_id_cobro_deudor_id_medio_pago_key")
   @@map("pagos_cobro_deudor")
+}
+
+// --- REFORMA DE COBROS: ESTADO Y REVERSIONES (#81) ---
+// Los enums, las columnas nuevas de `cobros_deudor` y `detalles_cobro_deudor` y la tabla de reversiones se crean a mano en Supabase
+// (con RLS activo en la tabla nueva); Prisma solo los mapea. Todas las FK nuevas son ON UPDATE CASCADE ON DELETE RESTRICT.
+// Existen en la base y NO se declaran aqui porque Prisma no modela los CHECK:
+//  - cobros_deudor_anulacion_check: ACTIVO exige fecha, usuario y motivo de anulacion nulos; ANULADO exige los tres y un motivo no vacio
+//  - detalles_cobro_deudor_anulacion_check: lo mismo, y ademas `origen_anulacion` nulo con ACTIVO y no nulo con ANULADO
+//  - reversiones_pago_cobro_deudor: monto_base >= 0 y monto_final >= 0
+// En este issue nada se anula: todo cobro y renglon esta ACTIVO y la tabla de reversiones esta vacia.
+
+/// Estado de un cobro de deudor o de uno de sus renglones. ANULADO es una baja logica: el registro se conserva con su auditoria.
+enum EstadoCobroDeudor {
+  ACTIVO
+  ANULADO
+
+  @@map("estado_cobro_deudor")
+}
+
+/// Por que se anulo un renglon de cobro: COBRO (se anulo el cobro completo) o VENTA (se anulo la venta a la que se aplicaba).
+enum OrigenAnulacionCobro {
+  COBRO
+  VENTA
+
+  @@map("origen_anulacion_cobro")
+}
+
+/// Lo que se revirtio de un medio de pago de un cobro cuando se anula un renglon: base y final, por cada par renglon y medio.
+/// El neto de un medio es `pagos_cobro_deudor.monto_*` menos la suma de sus reversiones.
+model ReversionPagoCobroDeudor {
+  idReversionPagoCobroDeudor Int     @id @default(autoincrement()) @map("id_reversion_pago_cobro_deudor")
+  idDetalleCobroDeudor       Int     @map("id_detalle_cobro_deudor")
+  idPagoCobroDeudor          Int     @map("id_pago_cobro_deudor")
+  montoBase                  Decimal @map("monto_base") @db.Decimal(12, 2)
+  montoFinal                 Decimal @map("monto_final") @db.Decimal(12, 2)
+
+  detalle DetalleCobroDeudor @relation(fields: [idDetalleCobroDeudor], references: [idDetalleCobroDeudor], onDelete: Restrict, onUpdate: Cascade, map: "reversiones_pago_cobro_deudor_id_detalle_cobro_deudor_fkey")
+  pago    PagoCobroDeudor    @relation(fields: [idPagoCobroDeudor], references: [idPagoCobroDeudor], onDelete: Restrict, onUpdate: Cascade, map: "reversiones_pago_cobro_deudor_id_pago_cobro_deudor_fkey")
+
+  @@unique([idDetalleCobroDeudor, idPagoCobroDeudor], map: "reversiones_pago_cobro_deudor_detalle_pago_key")
+  @@index([idPagoCobroDeudor], map: "reversiones_pago_cobro_deudor_id_pago_cobro_deudor_idx")
+  @@map("reversiones_pago_cobro_deudor")
 }
 
 // --- INVENTARIO: ENUMS ---

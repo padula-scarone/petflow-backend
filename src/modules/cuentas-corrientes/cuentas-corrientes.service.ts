@@ -1,6 +1,7 @@
 import { Decimal, redondearAMoneda } from "../../shared/decimal.js";
 import { calcularDomingoDeLaSemana, calcularHoyArgentina } from "../../shared/fecha-argentina.js";
 import { calcularImporteAdeudado } from "../../shared/importe-adeudado.js";
+import { armarPagosFiado, calcularLimiteAnulacionCobro, construirPagoFiado } from "../../shared/pagos-fiado.js";
 import { crearErrorDeudorNoEncontrado } from "../deudores/deudores.errors.js";
 import {
   adjuntarMontoRecibidoYVuelto,
@@ -9,6 +10,7 @@ import {
   calcularTotalPaginas,
   formatearBasisPoints,
   formatearCentavos,
+  LIMITE_MINUTOS_ANULACION,
 } from "../ventas/ventas.service.js";
 import {
   crearErrorCobroNoEncontrado,
@@ -19,6 +21,7 @@ import {
 import {
   buscarCobroPorId,
   buscarEstadoCuentaDeudor,
+  buscarFiadosSaldadosDeudor,
   buscarPaginaCuentasCorrientes,
   registrarCobroAtomico,
 } from "./cuentas-corrientes.repository.js";
@@ -32,6 +35,8 @@ import type {
   ConsultarCuentasCorrientesInput,
   ConsultarCuentasCorrientesResponse,
   ConsultarEstadoCuentaInput,
+  ConsultarFiadosSaldadosInput,
+  ConsultarFiadosSaldadosResponse,
   CuentaCorrienteListada,
   EstadoCuentaLeido,
   EstadoCuentaResponse,
@@ -41,12 +46,14 @@ import type {
   FiadoDeEstadoCuenta,
   FiadoDeRecibo,
   FiadoLeido,
+  FiadoSaldado,
   FiltroCuentasCorrientes,
   FiltroProximoPago,
   LecturaCobro,
   OrdenCuentasCorrientes,
+  PaginaFiadosSaldadosLeida,
   PagoDeCobro,
-  PagoDeFiado,
+  PagoDeRecibo,
   RegistrarCobroInput,
   ValorProximoPago,
   RegistrarCobroResponse,
@@ -216,15 +223,10 @@ export function calcularEstadoCuenta(idDeudor: number, leido: EstadoCuentaLeido,
       importeAdeudado: formatearImporte(importeAdeudado),
       yaPagado: formatearImporte(yaPagado),
       falta: formatearImporte(falta),
-      // Mantienen el orden del repository (fecha del cobro ascendente); el monto es lo aplicado a ESTE fiado
-      pagos: fiado.pagos.map(
-        (pago): PagoDeFiado => ({
-          idCobroDeudor: pago.idCobroDeudor,
-          numeroRecibo: pago.numeroRecibo,
-          fechaHora: pago.fechaHora.toISOString(),
-          monto: formatearImporte(pago.monto),
-        }),
-      ),
+      // Mantienen el orden del repository (fecha del cobro ascendente) e incluyen los anulados; el monto es lo aplicado a
+      // ESTE fiado. `yaPagado` y `falta` ya cuentan solo los ACTIVOS (lo decide el repository), asi que no salen de sumar esta lista.
+      // No hay linea sintetica: un fiado pendiente nunca se liquido con Liquidar Fiado
+      pagos: fiado.pagos.map((pago) => construirPagoFiado(pago, LIMITE_MINUTOS_ANULACION)),
       // Al final del objeto para no mover los campos existentes; se copian tal cual (nulos con retiro o sin dato cargado)
       modalidadEntrega: fiado.modalidadEntrega,
       direccionEnvio: fiado.direccionEnvio,
@@ -235,7 +237,13 @@ export function calcularEstadoCuenta(idDeudor: number, leido: EstadoCuentaLeido,
     };
   });
 
-  return { exito: true, deudor: leido.deudor, saldo: formatearImporte(saldo), fiados };
+  return {
+    exito: true,
+    deudor: leido.deudor,
+    saldo: formatearImporte(saldo),
+    fiados,
+    cantidadFiadosSaldados: leido.cantidadFiadosSaldados,
+  };
 }
 
 // --- ESTADO DE CUENTA: ORQUESTACIÓN ---
@@ -249,6 +257,67 @@ export function calcularEstadoCuenta(idDeudor: number, leido: EstadoCuentaLeido,
 export async function consultarEstadoCuenta(entrada: ConsultarEstadoCuentaInput): Promise<EstadoCuentaResponse> {
   const leido = await buscarEstadoCuentaDeudor(entrada.idDeudor);
   return calcularEstadoCuenta(entrada.idDeudor, leido, new Date());
+}
+
+// --- FIADOS SALDADOS DE UN DEUDOR ---
+
+/**
+ * Consulta una pagina de los fiados ya saldados de un deudor. Solo lectura.
+ * El 404 del deudor se resuelve antes de armar nada: el repository corta apenas ve que no existe y no pagina.
+ * @param entrada Parametro de ruta y paginacion ya validados por Zod.
+ * @throws {ErrorNegocioDeudor} 404 `DEUDOR_NO_ENCONTRADO` si el deudor no existe.
+ */
+export async function consultarFiadosSaldados(entrada: ConsultarFiadosSaldadosInput): Promise<ConsultarFiadosSaldadosResponse> {
+  const desplazamiento = calcularDesplazamiento(entrada.pagina, entrada.cantidadPorPagina);
+  const leida = await buscarFiadosSaldadosDeudor(entrada.idDeudor, desplazamiento, entrada.cantidadPorPagina);
+  return armarFiadosSaldados(entrada, leida);
+}
+
+/**
+ * Arma la respuesta de los fiados saldados a partir de lo leido, sin acceder a la base ni al reloj (es pura a proposito).
+ * Un fiado saldado esta pagado por completo, asi que `yaPagado` es el importe adeudado sin importar la via: cobros de deudor
+ * (suma de sus renglones activos) o Liquidar Fiado (que no deja renglones y se muestra como una linea sintetica en `pagos`).
+ * Los pagos incluyen los renglones anulados con su auditoria.
+ * @param entrada Parametro de ruta y paginacion (para el 404 y para los metadatos).
+ * @param leida La pagina leida, o `null` si el deudor no existe.
+ * @throws {ErrorNegocioDeudor} 404 `DEUDOR_NO_ENCONTRADO` si el deudor no existe.
+ */
+export function armarFiadosSaldados(
+  entrada: ConsultarFiadosSaldadosInput,
+  leida: PaginaFiadosSaldadosLeida,
+): ConsultarFiadosSaldadosResponse {
+  if (leida === null) {
+    throw crearErrorDeudorNoEncontrado(entrada.idDeudor);
+  }
+
+  return {
+    exito: true,
+    fiados: leida.fiados.map((fiado): FiadoSaldado => {
+      const importeAdeudado = formatearImporte(calcularImporteAdeudado(fiado.subtotalBruto, fiado.descuentoManual));
+      return {
+        idVenta: fiado.idVenta,
+        numeroComprobante: fiado.numeroComprobante,
+        fechaHora: fiado.fechaHora.toISOString(),
+        fechaHoraPago: fiado.fechaHoraPago === null ? null : fiado.fechaHoraPago.toISOString(),
+        importeAdeudado,
+        yaPagado: importeAdeudado,
+        pagos: armarPagosFiado({
+          renglones: fiado.renglones,
+          // Una venta COMPLETADA con deudor es siempre un fiado
+          esFiado: true,
+          fechaHoraPago: fiado.fechaHoraPago,
+          pagosVenta: fiado.pagosVenta,
+          minutosLimite: LIMITE_MINUTOS_ANULACION,
+        }),
+      };
+    }),
+    paginacion: {
+      pagina: entrada.pagina,
+      cantidadPorPagina: entrada.cantidadPorPagina,
+      totalRegistros: leida.totalRegistros,
+      totalPaginas: calcularTotalPaginas(leida.totalRegistros, entrada.cantidadPorPagina),
+    },
+  };
 }
 
 // ===== COBRO DE FIADOS: ORQUESTACION =====
@@ -433,6 +502,7 @@ export function armarReciboCobro(idCobroDeudor: number, cobro: CobroLeido | null
   }
 
   const totalCobrado = cobro.pagos.reduce((suma, pago) => suma.plus(pago.montoFinal), new Decimal(0));
+  const limiteAnulacion = calcularLimiteAnulacionCobro(cobro.fechaHora, cobro.estado, LIMITE_MINUTOS_ANULACION);
 
   return {
     exito: true,
@@ -440,6 +510,16 @@ export function armarReciboCobro(idCobroDeudor: number, cobro: CobroLeido | null
       idCobroDeudor: cobro.idCobroDeudor,
       numeroRecibo: cobro.numeroRecibo,
       fechaHora: cobro.fechaHora.toISOString(),
+      estado: cobro.estado,
+      anulacion:
+        cobro.anulacion === null
+          ? null
+          : {
+              fechaHora: cobro.anulacion.fechaHora.toISOString(),
+              motivo: cobro.anulacion.motivo,
+              usuario: cobro.anulacion.usuario,
+            },
+      fechaHoraLimiteAnulacion: limiteAnulacion === null ? null : limiteAnulacion.toISOString(),
     },
     deudor: cobro.deudor,
     usuario: cobro.usuario,
@@ -448,6 +528,16 @@ export function armarReciboCobro(idCobroDeudor: number, cobro: CobroLeido | null
         idVenta: fiado.idVenta,
         numeroComprobante: fiado.numeroComprobante,
         montoAbonado: formatearImporte(fiado.monto),
+        estado: fiado.estado,
+        anulacion:
+          fiado.anulacion === null
+            ? null
+            : {
+                fechaHora: fiado.anulacion.fechaHora.toISOString(),
+                motivo: fiado.anulacion.motivo,
+                usuario: fiado.anulacion.usuario,
+                origen: fiado.anulacion.origen,
+              },
         // Al final del objeto para no mover los campos existentes; se copian tal cual (nulos con retiro o sin dato cargado)
         modalidadEntrega: fiado.modalidadEntrega,
         direccionEnvio: fiado.direccionEnvio,
@@ -458,7 +548,7 @@ export function armarReciboCobro(idCobroDeudor: number, cobro: CobroLeido | null
       }),
     ),
     pagos: cobro.pagos.map(
-      (pago): PagoDeCobro => ({
+      (pago): PagoDeRecibo => ({
         idMedioPago: pago.idMedioPago,
         nombreMedioPago: pago.nombreMedioPago,
         montoBase: formatearImporte(pago.montoBase),
@@ -466,6 +556,9 @@ export function armarReciboCobro(idCobroDeudor: number, cobro: CobroLeido | null
         montoFinal: formatearImporte(pago.montoFinal),
         montoRecibido: pago.montoRecibido === null ? null : formatearImporte(pago.montoRecibido),
         vuelto: pago.vuelto === null ? null : formatearImporte(pago.vuelto),
+        // El monto de arriba es el original: lo revertido va aparte y el neto de un medio es la resta
+        montoBaseRevertido: formatearImporte(pago.montoBaseRevertido),
+        montoFinalRevertido: formatearImporte(pago.montoFinalRevertido),
       }),
     ),
     totalCobrado: formatearImporte(totalCobrado),

@@ -19,6 +19,8 @@ import {
   consultarCobroSchema,
   consultarCuentasCorrientesSchema,
   consultarEstadoCuentaSchema,
+  consultarFiadosSaldadosConsultaSchema,
+  consultarFiadosSaldadosParametrosSchema,
   ID_COBRO_DEUDOR_MAXIMO,
   registrarCobroCuerpoSchema,
   registrarCobroParametrosSchema,
@@ -223,6 +225,117 @@ const deudorResumido = {
     nombreCompleto: { type: "string", example: "Prueba Uno" },
   },
   required: ["idDeudor", "nombreCompleto"],
+};
+
+// --- ESTADO DE LOS COBROS DE UN FIADO (#81) ---
+// Los comparten el historial y el detalle de ventas, el estado de cuenta, los fiados saldados y el recibo. En esta etapa todo
+// cobro está ACTIVO y `anulacion` es siempre nula: la anulación de cobros llega en los issues siguientes, pero la forma ya es la final.
+
+/** Quien anuló un cobro o un renglón de cobro. */
+const usuarioDeAnulacion = {
+  type: "object",
+  properties: {
+    idUsuario: { type: "integer", example: 2 },
+    nombre: { type: "string", example: "Gestor Comercial Demo" },
+  },
+  required: ["idUsuario", "nombre"],
+};
+
+/** Auditoría de la anulación de un pago de fiado (renglón de cobro), con su origen (ver `AnulacionDeRenglon`). */
+const anulacionDeRenglon = {
+  type: "object",
+  nullable: true,
+  description: "Nula si el pago está ACTIVO",
+  properties: {
+    fechaHora: { type: "string", format: "date-time", example: "2026-11-12T20:35:10.000Z" },
+    motivo: { type: "string", example: "Error de carga" },
+    usuario: { ...usuarioDeAnulacion, description: "Quien anuló" },
+    origen: {
+      type: "string",
+      enum: ["COBRO", "VENTA"],
+      description: "`COBRO`: se anuló el cobro completo. `VENTA`: se anuló la venta a la que se aplicaba",
+    },
+  },
+  required: ["fechaHora", "motivo", "usuario", "origen"],
+};
+
+/**
+ * Un pago de un fiado (ver `PagoFiado`): `pagosFiado` del detalle de venta y `pagos[]` del estado de cuenta y de los fiados saldados.
+ * Los importes van como texto con 2 decimales.
+ */
+const pagoFiado = {
+  type: "object",
+  properties: {
+    idCobroDeudor: {
+      type: "integer",
+      nullable: true,
+      example: 4,
+      description:
+        "Sirve para consultar el recibo: `GET /api/cuentas-corrientes/cobros/{idCobroDeudor}`. Nulo solo en la línea sintética de un fiado " +
+        "liquidado con Liquidar Fiado, que no deja renglones de cobro",
+    },
+    numeroRecibo: { type: "string", nullable: true, example: "REC-00000004", description: "Recibo del cobro. Nulo en la línea sintética" },
+    fechaHora: {
+      type: "string",
+      format: "date-time",
+      description: "Instante del cobro (ISO 8601). En la línea sintética, el de `fechaHoraPago` de la venta",
+    },
+    monto: {
+      type: "string",
+      example: "500.00",
+      description:
+        "Lo aplicado a ESTE fiado (no el total del cobro, que puede cubrir varios fiados), texto con 2 decimales. " +
+        "En la línea sintética, la suma de las porciones base de `pagos` de la venta (el importe adeudado)",
+    },
+    mediosPago: {
+      type: "array",
+      description: "Medios con que se pagó el cobro, solo sus nombres (sin repartir importes entre medios)",
+      items: {
+        type: "object",
+        properties: {
+          idMedioPago: { type: "integer", example: 1 },
+          nombreMedioPago: { type: "string", example: "Efectivo" },
+        },
+        required: ["idMedioPago", "nombreMedioPago"],
+      },
+    },
+    estado: { type: "string", enum: ["ACTIVO", "ANULADO"], example: "ACTIVO", description: "Estado de este pago" },
+    fechaHoraLimiteAnulacion: {
+      type: "string",
+      format: "date-time",
+      nullable: true,
+      description:
+        "Hasta cuándo se puede anular el cobro (ISO 8601): `fechaHora` más 15 minutos. Nulo si el pago o su cobro están ANULADOS y en la línea sintética",
+    },
+    anulacion: anulacionDeRenglon,
+  },
+  required: ["idCobroDeudor", "numeroRecibo", "fechaHora", "monto", "mediosPago", "estado", "fechaHoraLimiteAnulacion", "anulacion"],
+};
+
+/** `esFiado`, `montoPagado` y `montoFaltante` de una venta: los mismos campos, con el mismo criterio, en el historial y en el detalle. */
+const propiedadesEstadoFiado = {
+  esFiado: {
+    type: "boolean",
+    example: true,
+    description:
+      "`true` si la venta es (o fue) un fiado: tiene deudor, tiene `clienteReferencia` o tiene algún renglón de cobro de deudor, de CUALQUIER estado " +
+      "(haber sido fiada no cambia porque se anule un cobro)",
+  },
+  montoPagado: {
+    type: "string",
+    nullable: true,
+    example: "500.00",
+    description:
+      "Lo cobrado de un fiado no anulado, texto con 2 decimales. `COMPLETADA`: el importe adeudado, sin importar si se saldó con cobros de deudor o con " +
+      "Liquidar Fiado. `PENDIENTE_PAGO`: la suma de los cobros ACTIVOS. Nulo si la venta no es un fiado o está `ANULADA`",
+  },
+  montoFaltante: {
+    type: "string",
+    nullable: true,
+    example: "1000.00",
+    description:
+      "Lo que falta de un fiado no anulado, texto con 2 decimales (`0.00` si está `COMPLETADA`). Nulo si la venta no es un fiado o está `ANULADA`",
+  },
 };
 
 /**
@@ -474,6 +587,7 @@ const historialConsultado = {
             example: 1,
             description: "Cambios de mercadería con estado ACTIVO vinculados a la venta; 0 si no hay",
           },
+          ...propiedadesEstadoFiado,
           productos: {
             type: "array",
             maxItems: 2,
@@ -509,6 +623,9 @@ const historialConsultado = {
           "origen",
           "modalidadEntrega",
           "cantidadCambiosActivos",
+          "esFiado",
+          "montoPagado",
+          "montoFaltante",
           "productos",
           "cantidadProductos",
         ],
@@ -732,6 +849,16 @@ const ventaConsultada = {
           },
           required: ["fechaHora", "motivo", "usuario"],
         },
+        ...propiedadesEstadoFiado,
+        pagosFiado: {
+          type: "array",
+          description:
+            "Cobros del fiado, del más viejo al más nuevo (`fechaHora` ascendente): sus renglones de cobro de deudor, activos y anulados, con su recibo, " +
+            "los medios con que se pagó y, si se anuló, su auditoría. Si el fiado se liquidó con Liquidar Fiado (que no deja renglones de cobro) trae UNA línea " +
+            "sintética sin recibo (`idCobroDeudor` y `numeroRecibo` nulos, `fechaHora` = `fechaHoraPago`, `monto` = suma de las porciones base de `pagos`). " +
+            "Vacío si la venta no es un fiado. `pagos` conserva su forma y sigue vacío en un fiado pagado con cobros de deudor",
+          items: pagoFiado,
+        },
       },
       required: [
         "idVenta",
@@ -756,6 +883,10 @@ const ventaConsultada = {
         "items",
         "pagos",
         "anulacion",
+        "esFiado",
+        "montoPagado",
+        "montoFaltante",
+        "pagosFiado",
       ],
     },
   },
@@ -2501,27 +2632,19 @@ const fiadoDeEstadoCuenta = {
         "Se calcula al consultar, no se guarda. Es solo informativo",
     },
     importeAdeudado: { type: "string", example: "1500.00", description: "Subtotal bruto menos descuento manual de la venta" },
-    yaPagado: { type: "string", example: "0.00", description: "Suma de lo cobrado hasta ahora de este fiado" },
+    yaPagado: {
+      type: "string",
+      example: "0.00",
+      description: "Suma de lo cobrado hasta ahora de este fiado: solo los cobros ACTIVOS (los anulados no cuentan)",
+    },
     falta: { type: "string", example: "1500.00", description: "`importeAdeudado - yaPagado`" },
     pagos: {
       type: "array",
       description:
-        "Cobros aplicados a este fiado, del más viejo al más nuevo (`fechaHora` ascendente, desempate por `idCobroDeudor`). " +
-        "La suma de sus `monto` es `yaPagado`. Vacío si todavía no se cobró nada",
-      items: {
-        type: "object",
-        properties: {
-          idCobroDeudor: { type: "integer", example: 4, description: "Sirve para consultar el recibo: `GET /api/cuentas-corrientes/cobros/{idCobroDeudor}`" },
-          numeroRecibo: { type: "string", nullable: true, example: "REC-00000004", description: "Recibo del cobro" },
-          fechaHora: { type: "string", format: "date-time", description: "Instante del cobro (ISO 8601)" },
-          monto: {
-            type: "string",
-            example: "500.00",
-            description: "Lo aplicado a ESTE fiado (no el total del cobro, que puede cubrir varios fiados), texto con 2 decimales",
-          },
-        },
-        required: ["idCobroDeudor", "numeroRecibo", "fechaHora", "monto"],
-      },
+        "Cobros aplicados a este fiado, del más viejo al más nuevo (`fechaHora` ascendente, desempate por `idCobroDeudor`), con los ANULADOS incluidos " +
+        "(con su `estado` y su `anulacion`). **No sumar `pagos[]` a ciegas:** `yaPagado`, `falta` y el `saldo` cuentan solo los cobros ACTIVOS, " +
+        "así que la suma de los `monto` de los ACTIVOS es `yaPagado`. Vacío si todavía no se cobró nada",
+      items: pagoFiado,
     },
     // Datos de envío de la venta del fiado (al final, para no mover los campos existentes)
     ...datosEnvioVenta,
@@ -2556,8 +2679,79 @@ const estadoCuentaConsultado = {
       description: "Fiados pendientes del deudor, del más viejo al más nuevo (`fechaHora` ascendente, desempate por `idVenta`). Vacío si no debe nada",
       items: fiadoDeEstadoCuenta,
     },
+    cantidadFiadosSaldados: {
+      type: "integer",
+      example: 3,
+      description:
+        "Cantidad de fiados ya saldados del deudor (ventas `COMPLETADA` con ese deudor; una `ANULADA` no cuenta). " +
+        "Se listan con `GET /api/cuentas-corrientes/{idDeudor}/fiados-saldados`",
+    },
   },
-  required: ["exito", "deudor", "saldo", "fiados"],
+  required: ["exito", "deudor", "saldo", "fiados", "cantidadFiadosSaldados"],
+};
+
+// --- FIADOS SALDADOS DE UN DEUDOR ---
+
+// Los parámetros se derivan de los esquemas Zod reales, para que no se desactualicen
+const esquemaFiadosSaldadosParametros = z.toJSONSchema(consultarFiadosSaldadosParametrosSchema, { io: "input", target: "draft-7" });
+const esquemaFiadosSaldadosConsulta = z.toJSONSchema(consultarFiadosSaldadosConsultaSchema, { io: "input", target: "draft-7" });
+const parametrosFiadosSaldados = [
+  {
+    name: "idDeudor",
+    in: "path",
+    required: true,
+    description: `Id del deudor: entero positivo (máximo ${ID_DEUDOR_MAXIMO}).`,
+    schema: (esquemaFiadosSaldadosParametros.properties ?? {}).idDeudor,
+  },
+  ...Object.entries(esquemaFiadosSaldadosConsulta.properties ?? {}).map(([nombre, esquema]) => ({
+    name: nombre,
+    in: "query",
+    required: false,
+    description: descripcionesParametrosCuentasCorrientes[nombre],
+    schema: esquema,
+  })),
+];
+
+/** Respuesta exitosa de `GET /api/cuentas-corrientes/{idDeudor}/fiados-saldados` (ver `ConsultarFiadosSaldadosResponse`). */
+const fiadosSaldadosConsultados = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    fiados: {
+      type: "array",
+      description: "Fiados ya saldados del deudor, del que se saldó más recientemente al más antiguo (`fechaHoraPago` e `idVenta` descendentes)",
+      items: {
+        type: "object",
+        properties: {
+          idVenta: { type: "integer", example: 10 },
+          numeroComprobante: { type: "string", nullable: true, example: "CMP-00000010", description: "Ticket de deuda del fiado. Nulo solo en datos muy anteriores" },
+          fechaHora: { type: "string", format: "date-time", description: "Instante de la venta (ISO 8601)" },
+          fechaHoraPago: {
+            type: "string",
+            format: "date-time",
+            nullable: true,
+            description: "Cuándo se saldó el fiado (ISO 8601). Nulo solo en datos inconsistentes",
+          },
+          importeAdeudado: { type: "string", example: "1500.00", description: "Subtotal bruto menos descuento manual de la venta" },
+          yaPagado: {
+            type: "string",
+            example: "1500.00",
+            description: "Igual al `importeAdeudado`: un fiado saldado está pagado por completo, sin importar si se saldó con cobros de deudor o con Liquidar Fiado",
+          },
+          pagos: {
+            type: "array",
+            description:
+              "Cobros del fiado, del más viejo al más nuevo, con la misma forma que `pagos[]` del estado de cuenta. " +
+              "Si se liquidó con Liquidar Fiado, una única línea sintética sin recibo",
+            items: pagoFiado,
+          },
+        },
+        required: ["idVenta", "numeroComprobante", "fechaHora", "fechaHoraPago", "importeAdeudado", "yaPagado", "pagos"],
+      },
+    },
+    paginacion: cuentasCorrientesConsultadas.properties.paginacion,
+  },
+  required: ["exito", "fiados", "paginacion"],
 };
 
 /** Error de validación (400) del id de ruta del estado de cuenta: mismo formato que el resto, con el mensaje propio de la ruta. */
@@ -2776,7 +2970,32 @@ const reciboCobroConsultado = {
   type: "object",
   properties: {
     exito: { type: "boolean", example: true },
-    cobro: cobroDeudorRegistrado.properties.cobro,
+    // Se extiende una copia: el `cobro` del 201 no cambia
+    cobro: {
+      ...cobroDeudorRegistrado.properties.cobro,
+      properties: {
+        ...cobroDeudorRegistrado.properties.cobro.properties,
+        estado: { type: "string", enum: ["ACTIVO", "ANULADO"], example: "ACTIVO", description: "Estado del cobro completo" },
+        anulacion: {
+          type: "object",
+          nullable: true,
+          description: "Auditoría de la anulación del cobro completo. Nula si el cobro está ACTIVO",
+          properties: {
+            fechaHora: { type: "string", format: "date-time", example: "2026-11-12T20:35:10.000Z" },
+            motivo: { type: "string", example: "Error de carga" },
+            usuario: { ...usuarioDeAnulacion, description: "Quien anuló" },
+          },
+          required: ["fechaHora", "motivo", "usuario"],
+        },
+        fechaHoraLimiteAnulacion: {
+          type: "string",
+          format: "date-time",
+          nullable: true,
+          description: "Hasta cuándo se puede anular el cobro (ISO 8601): `fechaHora` más 15 minutos. Nulo si el cobro está ANULADO",
+        },
+      },
+      required: [...cobroDeudorRegistrado.properties.cobro.required, "estado", "anulacion", "fechaHoraLimiteAnulacion"],
+    },
     deudor: {
       type: "object",
       description: "Deudor del cobro: solo id y nombre (sin DNI ni teléfono)",
@@ -2806,15 +3025,27 @@ const reciboCobroConsultado = {
           montoAbonado: { type: "string", example: "500.00", description: "Lo aplicado a este fiado en este cobro" },
           // Datos de envío de la venta del fiado (al final, para no mover los campos existentes)
           ...datosEnvioVenta,
+          estado: { type: "string", enum: ["ACTIVO", "ANULADO"], example: "ACTIVO", description: "Estado de lo aplicado a este fiado en este cobro" },
+          anulacion: anulacionDeRenglon,
         },
-        required: ["idVenta", "numeroComprobante", "montoAbonado", ...requeridosDatosEnvioVenta],
+        required: ["idVenta", "numeroComprobante", "montoAbonado", ...requeridosDatosEnvioVenta, "estado", "anulacion"],
       },
     },
     pagos: {
       ...cobroDeudorRegistrado.properties.pagos,
       description:
         "Cómo se pagó el cobro, en el orden en que se pidió. `porcentajeAplicado` es el recargo (positivo) o descuento (negativo) congelado en el cobro; " +
-        "su importe es `montoFinal - montoBase`. `montoRecibido` y `vuelto` solo existen si el medio es efectivo y se informó el recibido",
+        "su importe es `montoFinal - montoBase`. `montoRecibido` y `vuelto` solo existen si el medio es efectivo y se informó el recibido. " +
+        "`montoBaseRevertido` y `montoFinalRevertido` son lo que se revirtió de ese medio al anular renglones (`0.00` si nada); el neto es el monto menos lo revertido",
+      items: {
+        ...cobroDeudorRegistrado.properties.pagos.items,
+        properties: {
+          ...cobroDeudorRegistrado.properties.pagos.items.properties,
+          montoBaseRevertido: { type: "string", example: "0.00", description: "Suma de lo revertido de la base de este medio" },
+          montoFinalRevertido: { type: "string", example: "0.00", description: "Suma de lo revertido del monto final de este medio" },
+        },
+        required: [...cobroDeudorRegistrado.properties.pagos.items.required, "montoBaseRevertido", "montoFinalRevertido"],
+      },
     },
     totalCobrado: { type: "string", example: "500.00", description: "Suma de los montos finales: lo que pagó el cliente, con los recargos o descuentos" },
   },
@@ -3539,6 +3770,8 @@ export const openapiDocument = {
           "Cada venta trae `fechaHoraLimiteModificacion`, `cantidadCambiosActivos` y `deudor` (id y nombre; nulo si es de contado o anterior al vínculo con deudores), y la raíz `fechaHoraServidor`. " +
           "`clienteReferencia` es obsoleto y solo lectura: las ventas anteriores lo conservan. " +
           "Cada venta trae además `productos` (hasta 2 renglones) y `cantidadProductos` (total de renglones). " +
+          "Cada venta trae `esFiado` (tiene deudor, `clienteReferencia` o algún renglón de cobro de cualquier estado), y `montoPagado` y `montoFaltante` " +
+          "(lo cobrado, contando solo los cobros ACTIVOS, y lo que falta; nulos si no es un fiado o está ANULADA). " +
           "El detalle completo y los pagos están en `GET /api/ventas/{idVenta}`. " +
           "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
         parameters: parametrosHistorial,
@@ -3637,6 +3870,8 @@ export const openapiDocument = {
           "Devuelve `destinatarioEnvio`, nulo con retiro y, a veces, en las ventas anteriores a que se exigiera (el historial tampoco lo trae). " +
           "Devuelve `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos con retiro y en las ventas anteriores; las horas también si no se indicaron (el historial no los trae). " +
           "Devuelve `anulacion` (fecha, motivo y usuario que anuló), nula si la venta no está ANULADA o se anuló antes de que se registrara la auditoría. " +
+          "Devuelve `esFiado`, `montoPagado` y `montoFaltante` (mismo criterio que el historial) y `pagosFiado`: los cobros del fiado, activos y anulados, " +
+          "con su recibo, sus medios y su auditoría de anulación (vacío si no es un fiado; una línea sintética sin recibo si se liquidó con Liquidar Fiado). " +
           "Devuelve `fechaHoraServidor` en la raíz, `venta.fechaHoraLimiteModificacion` (nula si está ANULADA) y, por ítem, `cantidadYaDevuelta` y `cantidadDevolvible` (vendida menos ya devuelta, sin pasar de 0). " +
           "`cantidadYaDevuelta` suma los documentos ACTIVOS de la venta, incluidas las devoluciones con renglones (todos sus renglones). " +
           "Solo lectura: no modifica stock, caja ni estado. Cualquier rol autorizado ve cualquier venta " +
@@ -4445,6 +4680,9 @@ export const openapiDocument = {
           "`modalidadEntrega`, `direccionEnvio`, `destinatarioEnvio`, `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos todos menos la modalidad con retiro o si no se cargaron), los pagos " +
           "(medio, monto base, recargo o descuento, monto final, y monto recibido y vuelto si es efectivo) y el `totalCobrado` (suma de los montos finales). " +
           "El `idCobroDeudor` sale de `pagos[]` de la ficha del deudor o del 201 del cobro. " +
+          "Además trae el estado del cobro (`cobro.estado`, `cobro.anulacion` y `cobro.fechaHoraLimiteAnulacion`), el estado y la auditoría de cada fiado cubierto " +
+          "(`fiados[].estado` y `fiados[].anulacion`) y lo revertido por medio (`pagos[].montoBaseRevertido` y `montoFinalRevertido`). " +
+          "Un cobro ya no es inmutable, por eso se lee en una sola transacción de lectura repetible. " +
           "Los importes salen tal como se guardaron y en texto con 2 decimales. Solo lectura. " +
           "Requiere sesión; pueden usarlo los tres roles (VENDEDOR, GESTOR_COMERCIAL y GERENTE) y no exige caja abierta. " +
           "No choca con `GET /api/cuentas-corrientes/{idDeudor}`: esa ruta tiene un solo segmento.",
@@ -4466,6 +4704,38 @@ export const openapiDocument = {
         },
       },
     },
+    "/api/cuentas-corrientes/{idDeudor}/fiados-saldados": {
+      get: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Fiados saldados de un deudor (paginado)",
+        description:
+          "Los fiados ya saldados del deudor (ventas `COMPLETADA` con ese deudor; las `ANULADA` no cuentan), del que se saldó más recientemente al más antiguo " +
+          "(`fechaHoraPago` descendente, desempate por `idVenta` descendente; los de fecha de pago nula van al final). " +
+          "Cada fiado trae `importeAdeudado`, `yaPagado` (igual al importe adeudado: está saldado) y `pagos[]` con la misma forma que el estado de cuenta, " +
+          "con los pagos anulados incluidos. Si se saldó con Liquidar Fiado, `pagos[]` trae una única línea sintética sin recibo. " +
+          "Si el deudor no existe responde 404 `DEUDOR_NO_ENCONTRADO` antes de paginar. Una página fuera de rango devuelve 200 con lista vacía y el `totalRegistros` real. " +
+          "La página y el total salen de la misma foto de la base, y los `pagos[]` de la página se leen en una sola consulta. " +
+          "`cantidadFiadosSaldados` del estado de cuenta es el total de este listado. " +
+          "Solo lectura. Requiere sesión; pueden usarlo los tres roles (VENDEDOR, GESTOR_COMERCIAL y GERENTE) y no exige caja abierta.",
+        parameters: parametrosFiadosSaldados,
+        responses: {
+          "200": {
+            description: "Página de fiados saldados con sus pagos y los metadatos de paginación",
+            content: { "application/json": { schema: fiadosSaldadosConsultados } },
+          },
+          "400": {
+            description: "`idDeudor` no es un entero positivo, o `pagina` o `cantidadPorPagina` inválidos (formato o rango)",
+            content: { "application/json": { schema: errorValidacionConsulta } },
+          },
+          "404": {
+            description: "El deudor no existe (`DEUDOR_NO_ENCONTRADO`)",
+            content: { "application/json": { schema: deudorInexistente } },
+          },
+          ...respuestasProteccion,
+        },
+      },
+    },
     "/api/cuentas-corrientes/{idDeudor}": {
       get: {
         tags: ["Ventas"],
@@ -4477,7 +4747,9 @@ export const openapiDocument = {
           "Un deudor sin fiados pendientes devuelve 200 con saldo `0.00` y `fiados` vacío. " +
           "Cada fiado trae `fechaEstimadaPago` (`AAAA-MM-DD` o `null`) y `vencido`, calculado al consultar (no se guarda): " +
           "`true` si tiene fecha, es anterior a hoy en hora de Argentina y todavía falta pagar algo. La fecha es solo informativa y no cambia el saldo ni el orden. " +
-          "Cada fiado trae `pagos[]`: los cobros aplicados a ese fiado (`idCobroDeudor`, `numeroRecibo`, `fechaHora` y `monto`, que es lo aplicado a ESE fiado), por fecha ascendente; la suma de sus montos es `yaPagado`. " +
+          "Cada fiado trae `pagos[]`: los cobros aplicados a ese fiado (`idCobroDeudor`, `numeroRecibo`, `fechaHora`, `monto` —lo aplicado a ESE fiado—, `mediosPago`, `estado`, `fechaHoraLimiteAnulacion` y `anulacion`), por fecha ascendente, con los anulados incluidos. " +
+          "`yaPagado`, `falta` y el `saldo` cuentan solo los cobros ACTIVOS: el front no debe sumar `pagos[]` a ciegas. " +
+          "La respuesta trae además `cantidadFiadosSaldados` (los fiados `COMPLETADA` del deudor), que se listan en `GET /api/cuentas-corrientes/{idDeudor}/fiados-saldados`. " +
           "Cada fiado trae además `modalidadEntrega`, `direccionEnvio`, `destinatarioEnvio`, `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta` (los mismos nombres y formato que `GET /api/ventas/{idVenta}`; todos menos la modalidad son nulos con retiro o si no se cargaron). " +
           "Solo lectura. Requiere sesión; pueden usarlo los tres roles (VENDEDOR, GESTOR_COMERCIAL y GERENTE) y no exige caja abierta.",
         parameters: [parametroIdDeudorEstadoCuenta],

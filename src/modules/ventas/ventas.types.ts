@@ -1,5 +1,7 @@
 import type { z } from "zod";
 import type { FechaHorarioEntrega } from "../../shared/datos-envio-venta.js";
+import type { Decimal } from "../../shared/decimal.js";
+import type { PagoFiado, RenglonCobroLeido } from "../../shared/pagos-fiado.js";
 import type { Deudor } from "../deudores/deudores.types.js";
 import type { DecimalExacto } from "../inventario/inventario.types.js";
 import type {
@@ -192,6 +194,14 @@ export type FilaHistorialVenta = {
   modalidadEntrega: ModalidadEntrega;
   /** Cambios de mercadería ACTIVOS vinculados a esta venta; 0 si no hay. */
   cantidadCambiosActivos: number;
+  // --- ESTADO DE LOS COBROS (#81): lo que hace falta para `esFiado`, `montoPagado` y `montoFaltante` ---
+  /** Base del importe adeudado de un fiado (con `descuentoManual`, ver `calcularImporteAdeudado`). */
+  subtotalBruto: Decimal;
+  descuentoManual: Decimal;
+  /** Renglones de cobro de deudor de la venta de CUALQUIER estado: alimenta `esVentaFiada`. 0 si no hay. */
+  cantidadRenglonesCobro: number;
+  /** Suma de los renglones de cobro ACTIVO; 0 si no hay. Los anulados no cuentan como pagado. */
+  yaPagadoPorCobros: Decimal;
 };
 
 /** Una página de filas más el total de registros que cumplen el filtro (sin paginar). */
@@ -264,6 +274,16 @@ export type VentaHistorial = {
   modalidadEntrega: ModalidadEntrega;
   /** Cambios de mercadería ACTIVOS vinculados a esta venta; 0 si no hay. */
   cantidadCambiosActivos: number;
+  /** `true` si la venta es (o fue) un fiado: tiene deudor, referencia o algún renglón de cobro de cualquier estado. */
+  esFiado: boolean;
+  /**
+   * Lo cobrado de un fiado no anulado, texto con 2 decimales: con `COMPLETADA` es el importe adeudado (sin importar si se
+   * saldó con cobros de deudor o con Liquidar Fiado) y con `PENDIENTE_PAGO` la suma de los cobros ACTIVOS. `null` si no es
+   * un fiado o está `ANULADA`.
+   */
+  montoPagado: string | null;
+  /** Lo que falta de un fiado no anulado, texto con 2 decimales ("0.00" si está `COMPLETADA`). `null` si no es un fiado o está `ANULADA`. */
+  montoFaltante: string | null;
 } & ResumenProductosVenta;
 
 /** Metadatos de paginación de la respuesta. */
@@ -363,6 +383,11 @@ export type VentaDetallada = {
   pagos: PagoVentaDetallado[];
   /** Nulo si la venta no está ANULADA o si se anuló antes de que se registrara la auditoría. */
   anulacion: AnulacionVenta | null;
+  /**
+   * Renglones de cobro de deudor de la venta, de CUALQUIER estado y ordenados por fecha del cobro ascendente. Vacío si no
+   * tiene. Sirve para `pagosFiado`, para `esFiado` (cuenta todos) y para `montoPagado` (suma solo los ACTIVOS).
+   */
+  renglonesCobro: RenglonCobroLeido[];
   // Suma la fecha y el horario de entrega, ya convertidos a texto por el repositorio
 } & FechaHorarioEntrega;
 
@@ -445,6 +470,18 @@ export type VentaConsultada = {
   pagos: PagoVentaConsultado[];
   /** Nulo si la venta no está ANULADA o si se anuló antes de que se registrara la auditoría. */
   anulacion: AnulacionConsultada | null;
+  /** `true` si la venta es (o fue) un fiado: tiene deudor, referencia o algún renglón de cobro de cualquier estado. */
+  esFiado: boolean;
+  /** Lo cobrado de un fiado no anulado, texto con 2 decimales; mismo criterio que en el historial. `null` si no es un fiado o está `ANULADA`. */
+  montoPagado: string | null;
+  /** Lo que falta de un fiado no anulado, texto con 2 decimales; `null` si no es un fiado o está `ANULADA`. */
+  montoFaltante: string | null;
+  /**
+   * Cobros del fiado, del más viejo al más nuevo: sus renglones de cobro (activos y anulados) y, si se liquidó con
+   * Liquidar Fiado, una línea sintética sin recibo. Vacío si no es un fiado. `pagos` conserva su forma y sigue vacío en un
+   * fiado pagado con cobros de deudor.
+   */
+  pagosFiado: PagoFiado[];
   // Suma la fecha y el horario de entrega, nulos con retiro y en las ventas anteriores. No viajan en el historial
 } & FechaHorarioEntrega;
 
@@ -478,7 +515,7 @@ export type VentaAdeudada = {
   estado: EstadoVentaHistorial;
   subtotalBrutoCentavos: number;
   descuentoManualCentavos: number;
-  /** `true` si la venta tiene al menos un cobro en `detalles_cobro_deudor`: ya no se puede liquidar por completo. */
+  /** `true` si la venta tiene al menos un cobro ACTIVO en `detalles_cobro_deudor`: ya no se puede liquidar por completo. */
   tieneCobros: boolean;
 };
 

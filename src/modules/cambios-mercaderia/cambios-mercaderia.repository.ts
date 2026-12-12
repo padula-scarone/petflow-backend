@@ -1,6 +1,7 @@
 import { Prisma } from "../../generated/prisma/client.js";
 import { convertirFechaHorarioEntrega, SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
+import { esVentaFiada } from "../../shared/es-fiado.js";
 import { prisma } from "../../shared/prisma.js";
 import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import {
@@ -549,7 +550,12 @@ async function leerVentaParaReembolso(
   return {
     idVenta: venta.idVenta,
     estado: venta.estado,
-    esFiada: venta.idDeudor !== null || venta.clienteReferencia !== null || venta._count.detallesCobroDeudor > 0,
+    // El conteo es de renglones de cualquier estado a proposito: ver `esVentaFiada`
+    esFiada: esVentaFiada({
+      idDeudor: venta.idDeudor,
+      clienteReferencia: venta.clienteReferencia,
+      cantidadRenglonesCobro: venta._count.detallesCobroDeudor,
+    }),
     subtotalBruto: aDecimal(venta.subtotalBruto),
     // `monto_final` ya trae el descuento manual y el recargo o descuento del medio; el vuelto no se resta
     totalPagado: venta.pagos.reduce((suma, pago) => suma.plus(aDecimal(pago.montoFinal)), new Decimal(0)),

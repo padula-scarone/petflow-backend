@@ -8,9 +8,11 @@ import {
 // Deuda técnica: importación entre módulos (deudores ya importa de ventas); el error debería vivir en `shared`
 import { crearErrorDeudorNoEncontrado } from "../deudores/deudores.errors.js";
 import type { Deudor } from "../deudores/deudores.types.js";
-import { Decimal } from "../../shared/decimal.js";
+import { Decimal, redondearAMoneda } from "../../shared/decimal.js";
+import { esVentaFiada } from "../../shared/es-fiado.js";
 import { calcularHoyArgentina, HORAS_DESFASE_ARGENTINA_RESPECTO_UTC } from "../../shared/fecha-argentina.js";
 import { calcularImporteAdeudado } from "../../shared/importe-adeudado.js";
+import { armarPagosFiado } from "../../shared/pagos-fiado.js";
 import {
   crearErrorFiadoConCobros,
   crearErrorNegocio,
@@ -463,12 +465,51 @@ export function calcularTotalPaginas(totalRegistros: number, cantidadPorPagina: 
   return Math.ceil(totalRegistros / cantidadPorPagina);
 }
 
+// --- ESTADO DE LOS COBROS DE UN FIADO ---
+
+/**
+ * Calcula cuánto lleva pagado y cuánto falta de un fiado, para el historial y el detalle. Es pura.
+ * - Sin fiado, o con la venta `ANULADA`: no hay montos (`null` los dos).
+ * - `COMPLETADA`: ya se saldó, así que no falta nada (`"0.00"`) y lo pagado es el importe adeudado, sin importar la vía:
+ *   cobros de deudor o Liquidar Fiado (que no deja renglones de cobro, así que no se podría sumar).
+ * - `PENDIENTE_PAGO`: lo pagado es la suma de los cobros ACTIVOS y falta el resto.
+ * @param datos Si es fiado, el estado de la venta, el importe adeudado (`calcularImporteAdeudado`) y lo cobrado ACTIVO.
+ */
+export function calcularMontosFiado(datos: {
+  esFiado: boolean;
+  estado: EstadoVentaHistorial;
+  importeAdeudado: Decimal;
+  yaPagado: Decimal;
+}): Pick<VentaHistorial, "montoPagado" | "montoFaltante"> {
+  if (!datos.esFiado || datos.estado === "ANULADA") {
+    return { montoPagado: null, montoFaltante: null };
+  }
+  if (datos.estado === "COMPLETADA") {
+    return { montoPagado: redondearAMoneda(datos.importeAdeudado).toFixed(2), montoFaltante: "0.00" };
+  }
+  return {
+    montoPagado: redondearAMoneda(datos.yaPagado).toFixed(2),
+    montoFaltante: redondearAMoneda(datos.importeAdeudado.minus(datos.yaPagado)).toFixed(2),
+  };
+}
+
 /**
  * Convierte una fila del repositorio al formato de la respuesta (fechas ISO y monto con 2 decimales)
  * y le suma el resumen de sus productos.
  */
 function convertirFilaHistorial(fila: FilaHistorialVenta, resumen: ResumenProductosVenta): VentaHistorial {
   const limiteModificacion = calcularLimiteModificacionVenta(fila);
+  const esFiado = esVentaFiada({
+    idDeudor: fila.deudor === null ? null : fila.deudor.idDeudor,
+    clienteReferencia: fila.clienteReferencia,
+    cantidadRenglonesCobro: fila.cantidadRenglonesCobro,
+  });
+  const montosFiado = calcularMontosFiado({
+    esFiado,
+    estado: fila.estado,
+    importeAdeudado: calcularImporteAdeudado(fila.subtotalBruto, fila.descuentoManual),
+    yaPagado: fila.yaPagadoPorCobros,
+  });
 
   return {
     idVenta: fila.idVenta,
@@ -483,6 +524,8 @@ function convertirFilaHistorial(fila: FilaHistorialVenta, resumen: ResumenProduc
     origen: fila.origen,
     modalidadEntrega: fila.modalidadEntrega,
     cantidadCambiosActivos: fila.cantidadCambiosActivos,
+    esFiado,
+    ...montosFiado,
     ...resumen,
   };
 }
@@ -560,6 +603,22 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
   // Se calcula una vez por venta, no por ítem
   const milesimasVendidasPorProducto = calcularMilesimasVendidasPorProducto(venta.items);
 
+  // Cuenta los renglones de cobro de cualquier estado (ver `esVentaFiada`); lo pagado suma solo los ACTIVOS
+  const esFiado = esVentaFiada({
+    idDeudor: venta.deudor === null ? null : venta.deudor.idDeudor,
+    clienteReferencia: venta.clienteReferencia,
+    cantidadRenglonesCobro: venta.renglonesCobro.length,
+  });
+  const yaPagado = venta.renglonesCobro
+    .filter((renglon) => renglon.estado === "ACTIVO")
+    .reduce((suma, renglon) => suma.plus(renglon.monto), new Decimal(0));
+  // La venta guarda centavos enteros y `calcularImporteAdeudado` es lineal: la resta en centavos y un solo paso a pesos es exacta
+  const importeAdeudado = calcularImporteAdeudado(
+    new Decimal(venta.subtotalBrutoCentavos),
+    new Decimal(venta.descuentoManualCentavos),
+  ).div(100);
+  const montosFiado = calcularMontosFiado({ esFiado, estado: venta.estado, importeAdeudado, yaPagado });
+
   return {
     idVenta: venta.idVenta,
     numeroComprobante: venta.numeroComprobante,
@@ -598,6 +657,20 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
             motivo: venta.anulacion.motivo,
             usuario: venta.anulacion.usuario,
           },
+    esFiado,
+    ...montosFiado,
+    // Los renglones de cobro y, si se liquido con Liquidar Fiado, una linea sintetica tomada de `pagos` (monto = suma de las bases)
+    pagosFiado: armarPagosFiado({
+      renglones: venta.renglonesCobro,
+      esFiado,
+      fechaHoraPago: venta.fechaHoraPago,
+      pagosVenta: venta.pagos.map((pago) => ({
+        idMedioPago: pago.idMedioPago,
+        nombreMedioPago: pago.nombreMedioPago,
+        montoBase: new Decimal(pago.montoBaseCentavos).div(100),
+      })),
+      minutosLimite: LIMITE_MINUTOS_ANULACION,
+    }),
   };
 }
 

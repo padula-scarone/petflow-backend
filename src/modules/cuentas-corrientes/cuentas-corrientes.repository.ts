@@ -2,6 +2,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { convertirFechaHorarioEntrega, SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto } from "../../shared/fecha-calendario.js";
+import { convertirRenglonCobroLeido, SELECCION_RENGLON_COBRO } from "../../shared/pagos-fiado.js";
 import { prisma } from "../../shared/prisma.js";
 import { crearErrorNegocio } from "../ventas/ventas.errors.js";
 import {
@@ -23,6 +24,7 @@ import type {
   LecturaCobro,
   OrdenCuentasCorrientes,
   PaginaCuentasCorrientes,
+  PaginaFiadosSaldadosLeida,
   RegistrarCobroInput,
   SentidoOrdenCuentasCorrientes,
 } from "./cuentas-corrientes.types.js";
@@ -32,6 +34,8 @@ import type {
 /**
  * Columnas de un fiado que se leen para calcular lo que falta pagar: las comparten el estado de cuenta y el cobro,
  * para que ambos lean (y por lo tanto calculen) exactamente lo mismo. Los cobros ya aplicados van en el mismo `select`.
+ * Solo trae los renglones ACTIVO: un renglon anulado ya no cuenta como pagado, asi que `yaPagado`, la falta y el saldo
+ * salen de lo vigente sin que cada calculo tenga que acordarse de filtrar.
  */
 const SELECCION_FIADO = {
   idVenta: true,
@@ -40,17 +44,19 @@ const SELECCION_FIADO = {
   fechaEstimadaPago: true,
   subtotalBruto: true,
   descuentoManual: true,
-  detallesCobroDeudor: { select: { monto: true } },
+  detallesCobroDeudor: { where: { estado: "ACTIVO" }, select: { monto: true } },
 } satisfies Prisma.VentaSelect;
 
 /** Fila de venta leida con `SELECCION_FIADO`. */
 type FiadoLeidoDePrisma = Prisma.VentaGetPayload<{ select: typeof SELECCION_FIADO }>;
 
 /**
- * Lo mismo que `SELECCION_FIADO`, pero cada cobro trae ademas su id, su recibo y su fecha: solo lo usa el estado de cuenta, que
- * los muestra. Es una seleccion aparte (y no se amplia la compartida) para que el cobro, que lee los fiados bloqueados, no
- * cargue joins que no necesita. Los cobros van ordenados por fecha ascendente con desempate por id: `monto` sigue siendo lo
- * aplicado a ESTE fiado (`detalles_cobro_deudor`), y la suma de los `monto` es el mismo `yaPagado` de siempre.
+ * Lo mismo que `SELECCION_FIADO`, pero cada cobro trae ademas su id, su recibo, su fecha, su estado, su auditoria y los medios
+ * con que se pago (`SELECCION_RENGLON_COBRO`): solo lo usa el estado de cuenta, que los muestra. Es una seleccion aparte
+ * (y no se amplia la compartida) para que el cobro, que lee los fiados bloqueados, no cargue joins que no necesita.
+ * A PROPOSITO trae los renglones de TODOS los estados (los anulados se muestran con su auditoria): quien calcula `yaPagado`,
+ * la falta y el saldo (`convertirFiadoConPagosLeido`) suma solo los ACTIVO. Los cobros van ordenados por fecha ascendente con
+ * desempate por id: `monto` es lo aplicado a ESTE fiado (`detalles_cobro_deudor`).
  * Suma ademas los datos de envio de la venta (`SELECCION_DATOS_ENVIO_VENTA`), que el estado de cuenta muestra y el cobro no usa.
  */
 const SELECCION_FIADO_CON_PAGOS = {
@@ -58,11 +64,7 @@ const SELECCION_FIADO_CON_PAGOS = {
   ...SELECCION_DATOS_ENVIO_VENTA,
   detallesCobroDeudor: {
     orderBy: [{ cobro: { fechaHora: "asc" } }, { idCobroDeudor: "asc" }],
-    select: {
-      idCobroDeudor: true,
-      monto: true,
-      cobro: { select: { numeroRecibo: true, fechaHora: true } },
-    },
+    select: SELECCION_RENGLON_COBRO,
   },
 } satisfies Prisma.VentaSelect;
 
@@ -140,7 +142,9 @@ function escaparComodinesLike(texto: string): string {
  * (`shared/importe-adeudado.ts`), que usa el estado de cuenta. Si cambia una, hay que cambiar la otra.
  * La resta se hace por fiado (y no sobre sumas) para que un fiado con varios cobros no cuente dos veces su importe.
  *
- * Solo cuentan los fiados: ventas `PENDIENTE_PAGO` con deudor. `yaPagado` es la suma de `detalles_cobro_deudor.monto`.
+ * Solo cuentan los fiados: ventas `PENDIENTE_PAGO` con deudor. `yaPagado` es la suma de `detalles_cobro_deudor.monto` de los
+ * renglones ACTIVO. Ese filtro va en el `ON` del `LEFT JOIN` y NO en el `WHERE`: en el `WHERE` descartaria las filas de los
+ * fiados que no tienen ningun renglon activo (NULL no cumple `estado = 'ACTIVO'`) y esos fiados desaparecerian del saldo.
  * Las dos fechas del listado salen de los mismos fiados pendientes: `fiado_desde` es la `fecha_hora` más antigua y
  * `proxima_fecha_estimada_pago` la `fecha_estimada_pago` más temprana (incluye las ya vencidas). `MIN` ignora los nulos,
  * así que valen `NULL` si el deudor no tiene fiados pendientes o si ninguno tiene fecha estimada.
@@ -153,7 +157,7 @@ const SQL_SALDOS_POR_DEUDOR = Prisma.sql`
            v.fecha_estimada_pago,
            (v.subtotal_bruto - v.descuento_manual) - COALESCE(SUM(d.monto), 0) AS falta
     FROM ventas v
-    LEFT JOIN detalles_cobro_deudor d ON d.id_venta = v.id_venta
+    LEFT JOIN detalles_cobro_deudor d ON d.id_venta = v.id_venta AND d.estado = 'ACTIVO'
     WHERE v.estado = 'PENDIENTE_PAGO' AND v.id_deudor IS NOT NULL
     GROUP BY v.id_venta, v.id_deudor, v.fecha_hora, v.fecha_estimada_pago, v.subtotal_bruto, v.descuento_manual
   ),
@@ -351,13 +355,14 @@ export async function buscarPaginaCuentasCorrientes(
 /**
  * Lee un deudor y sus fiados pendientes con lo ya cobrado de cada uno, en una sola foto de la base (`RepeatableRead`).
  * Un fiado es una venta `PENDIENTE_PAGO` con ese deudor: las `COMPLETADA` y las `ANULADA` no cuentan.
- * Los cobros de cada fiado (con su recibo y fecha) van en el mismo `select` de la venta (sin consulta por fila).
+ * Los cobros de cada fiado (con su recibo, fecha, estado y medios, anulados incluidos) van en el mismo `select` de la venta
+ * (sin consulta por fila). Suma la cantidad de fiados ya saldados del deudor (ventas `COMPLETADA`), en la misma foto.
  * Orden fijo: del más viejo al más nuevo (`fechaHora` ascendente, desempate por `idVenta` ascendente).
  * @param idDeudor Id del deudor, ya validado.
- * @returns El deudor (o `null` si no existe: el service decide el 404) y sus fiados pendientes.
+ * @returns El deudor (o `null` si no existe: el service decide el 404), sus fiados pendientes y cuántos fiados saldó.
  */
 export async function buscarEstadoCuentaDeudor(idDeudor: number): Promise<EstadoCuentaLeido> {
-  const [deudor, fiados] = await prisma.$transaction(
+  const [deudor, fiados, cantidadFiadosSaldados] = await prisma.$transaction(
     [
       prisma.deudor.findUnique({ where: { idDeudor }, select: SELECCION_DEUDOR }),
       prisma.venta.findMany({
@@ -365,17 +370,97 @@ export async function buscarEstadoCuentaDeudor(idDeudor: number): Promise<Estado
         orderBy: [{ fechaHora: "asc" }, { idVenta: "asc" }],
         select: SELECCION_FIADO_CON_PAGOS,
       }),
+      // Una venta ANULADA no es COMPLETADA, asi que no cuenta como saldada
+      prisma.venta.count({ where: { idDeudor, estado: "COMPLETADA" } }),
     ],
     { isolationLevel: "RepeatableRead" },
   );
 
-  return { deudor, fiados: fiados.map(convertirFiadoConPagosLeido) };
+  return { deudor, fiados: fiados.map(convertirFiadoConPagosLeido), cantidadFiadosSaldados };
+}
+
+// --- FIADOS SALDADOS DE UN DEUDOR ---
+
+/**
+ * Lee una pagina de los fiados ya saldados de un deudor (ventas `COMPLETADA` con ese deudor) y el total, en una sola foto de
+ * la base (`RepeatableRead`).
+ * Primero se busca el deudor y, si no existe, se corta ahi: no se pagina nada (el service responde 404 `DEUDOR_NO_ENCONTRADO`).
+ * Los renglones de cobro de cada fiado (con recibo, estado, auditoria y medios) y sus `pagos_venta` (para la linea sintetica
+ * de Liquidar Fiado) van anidados en el `select` de la pagina: una sola consulta de la pagina, sin consulta por fila.
+ * Orden fijo: `fecha_hora_pago` descendente con desempate por `id_venta` descendente (sin desempate la paginacion podria repetir
+ * o saltarse filas que se saldaron en el mismo instante, como cuando un cobro salda varios fiados).
+ * @param idDeudor Id del deudor, ya validado.
+ * @param desplazamiento Cantidad de filas a saltar.
+ * @param cantidadPorPagina Cantidad maxima de filas a devolver.
+ * @returns La pagina y el total, o `null` si el deudor no existe.
+ */
+export async function buscarFiadosSaldadosDeudor(
+  idDeudor: number,
+  desplazamiento: number,
+  cantidadPorPagina: number,
+): Promise<PaginaFiadosSaldadosLeida> {
+  return prisma.$transaction(
+    async (transaccion) => {
+      const deudor = await transaccion.deudor.findUnique({ where: { idDeudor }, select: { idDeudor: true } });
+      if (deudor === null) {
+        return null;
+      }
+
+      const condicion = { idDeudor, estado: "COMPLETADA" } satisfies Prisma.VentaWhereInput;
+      const fiados = await transaccion.venta.findMany({
+        where: condicion,
+        // Una COMPLETADA siempre tiene fecha de pago; `nulls: "last"` evita que un dato inconsistente (nulo) quede primero en DESC
+        orderBy: [{ fechaHoraPago: { sort: "desc", nulls: "last" } }, { idVenta: "desc" }],
+        skip: desplazamiento,
+        take: cantidadPorPagina,
+        select: {
+          idVenta: true,
+          numeroComprobante: true,
+          fechaHora: true,
+          fechaHoraPago: true,
+          subtotalBruto: true,
+          descuentoManual: true,
+          detallesCobroDeudor: {
+            orderBy: [{ cobro: { fechaHora: "asc" } }, { idCobroDeudor: "asc" }],
+            select: SELECCION_RENGLON_COBRO,
+          },
+          pagos: {
+            orderBy: { idPagoVenta: "asc" },
+            select: { montoBase: true, medioPago: { select: { idMedioPago: true, nombre: true } } },
+          },
+        },
+      });
+      const totalRegistros = await transaccion.venta.count({ where: condicion });
+
+      return {
+        fiados: fiados.map((fiado) => ({
+          idVenta: fiado.idVenta,
+          numeroComprobante: fiado.numeroComprobante,
+          fechaHora: fiado.fechaHora,
+          fechaHoraPago: fiado.fechaHoraPago,
+          subtotalBruto: aDecimal(fiado.subtotalBruto),
+          descuentoManual: aDecimal(fiado.descuentoManual),
+          renglones: fiado.detallesCobroDeudor.map(convertirRenglonCobroLeido),
+          pagosVenta: fiado.pagos.map((pago) => ({
+            idMedioPago: pago.medioPago.idMedioPago,
+            nombreMedioPago: pago.medioPago.nombre,
+            montoBase: aDecimal(pago.montoBase),
+          })),
+        })),
+        totalRegistros,
+      };
+    },
+    { isolationLevel: "RepeatableRead" },
+  );
 }
 
 // --- CONVERSION DE UN FIADO LEIDO ---
 
-/** Convierte un fiado leido de Prisma al Decimal aislado, y su fecha de calendario a texto. Lo usan el estado de cuenta y el cobro. */
-function convertirFiadoLeido(fiado: FiadoLeidoDePrisma): FiadoLeido {
+/**
+ * Arma un `FiadoLeido` con los montos cobrados que le pasan: la parte comun de las dos conversiones, que solo difieren en de
+ * donde sacan los montos. Pasa la fecha de calendario a texto y los importes al Decimal aislado.
+ */
+function armarFiadoLeido(fiado: Omit<FiadoLeidoDePrisma, "detallesCobroDeudor">, montosCobrados: Decimal[]): FiadoLeido {
   return {
     idVenta: fiado.idVenta,
     numeroComprobante: fiado.numeroComprobante,
@@ -383,28 +468,39 @@ function convertirFiadoLeido(fiado: FiadoLeidoDePrisma): FiadoLeido {
     fechaEstimadaPago: fechaCalendarioATexto(fiado.fechaEstimadaPago),
     subtotalBruto: aDecimal(fiado.subtotalBruto),
     descuentoManual: aDecimal(fiado.descuentoManual),
-    montosCobrados: fiado.detallesCobroDeudor.map((detalle) => aDecimal(detalle.monto)),
+    montosCobrados,
   };
 }
 
 /**
+ * Convierte un fiado leido de Prisma al Decimal aislado, y su fecha de calendario a texto. Lo usan el cobro y sus relecturas,
+ * cuya seleccion (`SELECCION_FIADO`) ya trae solo los renglones ACTIVO: todos cuentan como pagados.
+ */
+function convertirFiadoLeido(fiado: FiadoLeidoDePrisma): FiadoLeido {
+  return armarFiadoLeido(
+    fiado,
+    fiado.detallesCobroDeudor.map((detalle) => aDecimal(detalle.monto)),
+  );
+}
+
+/**
  * Convierte un fiado leido con sus cobros detallados: lo mismo que `convertirFiadoLeido` mas `pagos`.
- * `montosCobrados` sale de los mismos detalles que `pagos`, asi que `yaPagado` y la suma de los `monto` coinciden por construccion.
+ * `pagos` trae los renglones de TODOS los estados (los anulados se muestran), pero `montosCobrados` suma solo los ACTIVO: un
+ * renglon anulado no es plata cobrada, asi que no entra en `yaPagado`, la falta ni el saldo. Por eso el filtro se hace aca y
+ * no se confia en que quien muestra la lista la sume.
  */
 function convertirFiadoConPagosLeido(fiado: FiadoConPagosDePrisma): FiadoConPagosLeido {
   return {
-    ...convertirFiadoLeido(fiado),
+    ...armarFiadoLeido(
+      fiado,
+      fiado.detallesCobroDeudor.filter((detalle) => detalle.estado === "ACTIVO").map((detalle) => aDecimal(detalle.monto)),
+    ),
     // Tal como estan guardados: la direccion y el destinatario son nulos con retiro o si no se cargaron
     modalidadEntrega: fiado.modalidadEntrega,
     direccionEnvio: fiado.direccionEnvio,
     destinatarioEnvio: fiado.destinatarioEnvio,
     ...convertirFechaHorarioEntrega(fiado),
-    pagos: fiado.detallesCobroDeudor.map((detalle) => ({
-      idCobroDeudor: detalle.idCobroDeudor,
-      numeroRecibo: detalle.cobro.numeroRecibo,
-      fechaHora: detalle.cobro.fechaHora,
-      monto: aDecimal(detalle.monto),
-    })),
+    pagos: fiado.detallesCobroDeudor.map(convertirRenglonCobroLeido),
   };
 }
 
@@ -626,43 +722,60 @@ export async function registrarCobroAtomico(input: RegistrarCobroInput, calcular
 /**
  * Busca un cobro de deudor por id con todo lo que muestra su recibo: el deudor (solo id y nombre), el usuario que cobro,
  * los fiados cubiertos con lo aplicado a cada uno y los pagos con su medio. Es solo lectura.
- * Una sola consulta con `select` anidado (sin consulta por fila) y SIN transaccion de solo lectura: un cobro es inmutable
- * (no existe la anulacion de cobros y nadie modifica sus detalles ni sus pagos), asi que no hay una segunda escritura que pueda
- * mostrar una foto mezclada. Si algun dia se pudiera anular o corregir un cobro, esta lectura debera pasar a `RepeatableRead`.
+ * Una sola consulta con `select` anidado (sin consulta por fila), dentro de una transaccion de solo lectura `RepeatableRead`.
+ * Antes iba sin transaccion porque un cobro era inmutable; desde la reforma de cobros (#81) puede anularse (su estado, sus
+ * renglones y sus reversiones cambian), asi que el motor, que resuelve las relaciones con mas de una sentencia, debe ver la misma
+ * foto en todas: sin ella, un cobro anulado en medio de la lectura mostraria el cobro ACTIVO con sus renglones ya ANULADOS.
+ * Es la misma razon (y el mismo nivel) que el detalle de un cambio de mercaderia.
  * El `select` pide solo lo que el contrato devuelve: nunca el DNI ni el telefono del deudor (RNF-VENTAS-03).
  * Fiados y pagos van ordenados por su id: es el orden en que se guardaron, que es el orden en que se pidieron.
  * @param idCobroDeudor Id del cobro, ya validado.
  * @returns El cobro, o `null` si no existe (el service decide el 404).
  */
 export async function buscarCobroPorId(idCobroDeudor: number): Promise<CobroLeido | null> {
-  const cobro = await prisma.cobroDeudor.findUnique({
-    where: { idCobroDeudor },
-    select: {
-      idCobroDeudor: true,
-      numeroRecibo: true,
-      fechaHora: true,
-      deudor: { select: { idDeudor: true, nombreCompleto: true } },
-      usuario: { select: { idUsuario: true, nombre: true } },
-      detalles: {
-        orderBy: { idDetalleCobroDeudor: "asc" },
+  const cobro = await prisma.$transaction(
+    (transaccion) =>
+      transaccion.cobroDeudor.findUnique({
+        where: { idCobroDeudor },
         select: {
-          monto: true,
-          venta: { select: { idVenta: true, numeroComprobante: true, ...SELECCION_DATOS_ENVIO_VENTA } },
+          idCobroDeudor: true,
+          numeroRecibo: true,
+          fechaHora: true,
+          estado: true,
+          fechaHoraAnulacion: true,
+          motivoAnulacion: true,
+          usuarioAnulacion: { select: { idUsuario: true, nombre: true } },
+          deudor: { select: { idDeudor: true, nombreCompleto: true } },
+          usuario: { select: { idUsuario: true, nombre: true } },
+          detalles: {
+            orderBy: { idDetalleCobroDeudor: "asc" },
+            select: {
+              monto: true,
+              estado: true,
+              origenAnulacion: true,
+              fechaHoraAnulacion: true,
+              motivoAnulacion: true,
+              usuarioAnulacion: { select: { idUsuario: true, nombre: true } },
+              venta: { select: { idVenta: true, numeroComprobante: true, ...SELECCION_DATOS_ENVIO_VENTA } },
+            },
+          },
+          pagos: {
+            orderBy: { idPagoCobroDeudor: "asc" },
+            select: {
+              montoBase: true,
+              porcentajeAplicado: true,
+              montoFinal: true,
+              montoRecibido: true,
+              vuelto: true,
+              medioPago: { select: { idMedioPago: true, nombre: true } },
+              // Lo revertido de este medio: se suma abajo (el neto de un medio es su monto menos sus reversiones)
+              reversiones: { select: { montoBase: true, montoFinal: true } },
+            },
+          },
         },
-      },
-      pagos: {
-        orderBy: { idPagoCobroDeudor: "asc" },
-        select: {
-          montoBase: true,
-          porcentajeAplicado: true,
-          montoFinal: true,
-          montoRecibido: true,
-          vuelto: true,
-          medioPago: { select: { idMedioPago: true, nombre: true } },
-        },
-      },
-    },
-  });
+      }),
+    { isolationLevel: "RepeatableRead" },
+  );
 
   if (cobro === null) {
     return null;
@@ -673,12 +786,35 @@ export async function buscarCobroPorId(idCobroDeudor: number): Promise<CobroLeid
     idCobroDeudor: cobro.idCobroDeudor,
     numeroRecibo: cobro.numeroRecibo,
     fechaHora: cobro.fechaHora,
+    estado: cobro.estado,
+    // Solo se arma si esta ANULADO y tiene sus tres datos (lo exige un CHECK de la base): un cobro ACTIVO nunca tiene anulacion
+    anulacion:
+      cobro.estado === "ANULADO" &&
+      cobro.fechaHoraAnulacion !== null &&
+      cobro.motivoAnulacion !== null &&
+      cobro.usuarioAnulacion !== null
+        ? { fechaHora: cobro.fechaHoraAnulacion, motivo: cobro.motivoAnulacion, usuario: cobro.usuarioAnulacion }
+        : null,
     deudor: cobro.deudor,
     usuario: cobro.usuario,
     fiados: cobro.detalles.map((detalle) => ({
       idVenta: detalle.venta.idVenta,
       numeroComprobante: detalle.venta.numeroComprobante,
       monto: aDecimal(detalle.monto),
+      estado: detalle.estado,
+      anulacion:
+        detalle.estado === "ANULADO" &&
+        detalle.fechaHoraAnulacion !== null &&
+        detalle.motivoAnulacion !== null &&
+        detalle.usuarioAnulacion !== null &&
+        detalle.origenAnulacion !== null
+          ? {
+              fechaHora: detalle.fechaHoraAnulacion,
+              motivo: detalle.motivoAnulacion,
+              usuario: detalle.usuarioAnulacion,
+              origen: detalle.origenAnulacion,
+            }
+          : null,
       // Los datos de envio de la venta, tal como estan guardados (nulos con retiro o si no se cargaron)
       modalidadEntrega: detalle.venta.modalidadEntrega,
       direccionEnvio: detalle.venta.direccionEnvio,
@@ -694,6 +830,9 @@ export async function buscarCobroPorId(idCobroDeudor: number): Promise<CobroLeid
       // Nulos si el medio no es efectivo o no se informo el recibido
       montoRecibido: pago.montoRecibido === null ? null : aDecimal(pago.montoRecibido),
       vuelto: pago.vuelto === null ? null : aDecimal(pago.vuelto),
+      // Sin reversiones la suma es 0: hoy ningun cobro se anula
+      montoBaseRevertido: pago.reversiones.reduce((suma, reversion) => suma.plus(aDecimal(reversion.montoBase)), new Decimal(0)),
+      montoFinalRevertido: pago.reversiones.reduce((suma, reversion) => suma.plus(aDecimal(reversion.montoFinal)), new Decimal(0)),
     })),
   };
 }
