@@ -1,3 +1,4 @@
+import { CODIGO_CAJA_DEL_COBRO_CERRADA, construirMensajeCajaDelCobroCerrada } from "../../shared/caja-del-cobro.js";
 import { crearErrorNegocio } from "../ventas/ventas.errors.js";
 import type { ErrorNegocio } from "../ventas/ventas.errors.js";
 
@@ -9,7 +10,7 @@ import type { ErrorNegocio } from "../ventas/ventas.errors.js";
 /**
  * Valores posibles de `codigo` en los errores del cobro de fiados de un deudor y de su anulacion.
  * La anulacion tambien responde `VENTA_CON_CAMBIOS`, que vive en `ventas.errors.ts` porque lo comparte con la anulacion de ventas.
- * `FIADO_CON_COBROS` (409 de Liquidar Fiado y de la anulacion) vive en `ventas.errors.ts` porque lo producen esos flujos.
+ * `FIADO_CON_COBROS` (409 de Liquidar Fiado) vive en `ventas.errors.ts` porque lo produce ese flujo.
  * `DEUDOR_NO_ENCONTRADO` (404) lo produce la fabrica del modulo deudores.
  */
 export const CODIGOS_ERROR_COBRO = [
@@ -23,7 +24,8 @@ export const CODIGOS_ERROR_COBRO = [
   // Los de la anulacion de un cobro, tambien al final por el mismo motivo
   "COBRO_YA_ANULADO",
   "PLAZO_VENCIDO",
-  "CAJA_DEL_COBRO_CERRADA",
+  // Lo comparte con la anulacion de ventas, por eso se define en `shared`
+  CODIGO_CAJA_DEL_COBRO_CERRADA,
 ] as const;
 
 /** Codigo con el que el front distingue el motivo de un rechazo del cobro sin leer el texto del mensaje. */
@@ -132,8 +134,8 @@ export function crearErrorPlazoAnulacionCobroVencido(idCobroDeudor: number): Err
  */
 export function crearErrorCajaDelCobroCerrada(idCobroDeudor: number): ErrorNegocioCobro {
   return {
-    ...crearErrorNegocio(`La caja del cobro ${idCobroDeudor} ya está cerrada: no se puede anular`, 409),
-    codigo: "CAJA_DEL_COBRO_CERRADA",
+    ...crearErrorNegocio(construirMensajeCajaDelCobroCerrada(idCobroDeudor), 409),
+    codigo: CODIGO_CAJA_DEL_COBRO_CERRADA,
   };
 }
 

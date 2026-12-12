@@ -4,7 +4,11 @@ import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto } from "../../shared/fecha-calendario.js";
 import { convertirRenglonCobroLeido, SELECCION_RENGLON_COBRO } from "../../shared/pagos-fiado.js";
 import { prisma } from "../../shared/prisma.js";
-import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
+import {
+  ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS,
+  esErrorDeBloqueoSimultaneo,
+  TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS,
+} from "../../shared/transaccion-bloqueo-venta.js";
 import { construirCondicionCambiosActivos } from "../cambios-mercaderia/cambios-mercaderia.repository.js";
 import { crearErrorNegocio } from "../ventas/ventas.errors.js";
 import {
@@ -84,28 +88,6 @@ type FiadoConPagosDePrisma = Prisma.VentaGetPayload<{ select: typeof SELECCION_F
  * y el cobro responde 409 `COBRO_SIMULTANEO` sin haber guardado nada.
  */
 const TIEMPO_MAXIMO_TRANSACCION_COBRO_MS = 5000;
-
-/**
- * Cuanto se espera una conexion libre para empezar la anulacion de un cobro, en milisegundos. Es mayor que el
- * predeterminado de Prisma (2000) porque abrir una conexion fria contra Supabase ya consume cerca de 1,2 s.
- */
-const ESPERA_MAXIMA_CONEXION_ANULACION_MS = 10_000;
-
-/**
- * Codigos de error de Prisma que significan "otra operacion tenia bloqueado lo mismo": `P2028` (la transaccion vencio
- * o no consiguio conexion) y `P2034` (la base aborto por un conflicto de escritura o un deadlock). Ambos son reintentables.
- */
-const CODIGOS_PRISMA_COBRO_SIMULTANEO: ReadonlyArray<string> = ["P2028", "P2034"];
-
-/**
- * En SQL crudo (`$queryRaw`, el de los bloqueos) Prisma no traduce el conflicto a `P2034`: entrega `P2010` ("fallo la
- * consulta cruda") con la causa del adaptador en `meta.driverAdapterError.cause`. `P2010` solo no alcanza, porque tambien
- * es el de un SQL mal escrito o un CHECK violado, que son errores del servidor: hay que mirar la causa.
- */
-const CODIGO_PRISMA_SQL_CRUDO_FALLIDO = "P2010";
-
-/** Causa con la que el adaptador de PostgreSQL informa un deadlock (`40P01`) o un fallo de serializacion (`40001`). */
-const CAUSA_CONFLICTO_DE_ESCRITURA = "TransactionWriteConflict";
 
 /** Columnas que se leen de un deudor: las cuatro que devuelve la API. Copia local de la de `deudores.repository.ts` (deuda técnica: duplicación mínima). */
 const SELECCION_DEUDOR = {
@@ -537,28 +519,6 @@ function formatearRecibo(idCobroDeudor: number): string {
   return `REC-${String(idCobroDeudor).padStart(8, "0")}`;
 }
 
-/** Lo que se mira de un error de Prisma para saber si es un conflicto: su codigo y, en SQL crudo, la causa del adaptador. */
-type ErrorDePrisma = {
-  code?: unknown;
-  meta?: { driverAdapterError?: { cause?: { kind?: unknown } | null } };
-};
-
-/**
- * Indica si un error capturado es de Prisma y significa que otra operacion tenia bloqueado lo mismo (reintentable).
- * @param valor Lo capturado, de cualquier tipo.
- * @returns `true` con `P2028`, `P2034`, o `P2010` cuya causa es un conflicto de escritura (deadlock en SQL crudo).
- */
-function esErrorDeCobroSimultaneo(valor: unknown): boolean {
-  if (typeof valor !== "object" || valor === null) {
-    return false;
-  }
-  const { code, meta } = valor as ErrorDePrisma;
-  if (code === CODIGO_PRISMA_SQL_CRUDO_FALLIDO) {
-    return meta?.driverAdapterError?.cause?.kind === CAUSA_CONFLICTO_DE_ESCRITURA;
-  }
-  return typeof code === "string" && CODIGOS_PRISMA_COBRO_SIMULTANEO.includes(code);
-}
-
 /**
  * Registra el cobro de uno o varios fiados de un deudor en una unica transaccion.
  * Es la unica capa que toca Prisma en esta accion. Si algo falla (usuario, deudor, fiado, monto, medio, caja, BD)
@@ -746,7 +706,7 @@ export async function registrarCobroAtomico(input: RegistrarCobroInput, calcular
   } catch (errorCapturado) {
     // Un bloqueo que no se libero a tiempo (o un conflicto que la base aborto) no es un error del servidor: no se guardo nada
     // y reintentar es valido. Cualquier otro valor (errores de negocio, BD caida) sigue su camino
-    if (esErrorDeCobroSimultaneo(errorCapturado)) {
+    if (esErrorDeBloqueoSimultaneo(errorCapturado)) {
       throw crearErrorCobroSimultaneo();
     }
     throw errorCapturado;
@@ -1158,11 +1118,11 @@ export async function anularCobroAtomico(input: AnularCobroInput, evaluar: Evalu
 
         return { decision, fiadosPendientesDespues: pendientesDespues.map(convertirFiadoLeido) };
       },
-      { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS, maxWait: ESPERA_MAXIMA_CONEXION_ANULACION_MS },
+      { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS, maxWait: ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS },
     );
   } catch (errorCapturado) {
     // Igual que en el cobro: un bloqueo que no se libero a tiempo o un conflicto abortado por la base no guarda nada
-    if (esErrorDeCobroSimultaneo(errorCapturado)) {
+    if (esErrorDeBloqueoSimultaneo(errorCapturado)) {
       throw crearErrorCobroSimultaneo();
     }
     throw errorCapturado;

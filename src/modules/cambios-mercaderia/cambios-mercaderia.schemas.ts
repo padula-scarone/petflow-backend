@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  anularVentaCuerpoSchema,
   CANTIDAD_POR_PAGINA_MAXIMA,
   CANTIDAD_POR_PAGINA_PREDETERMINADA,
   enteroDesdeTexto,
@@ -8,6 +7,7 @@ import {
   ID_PRODUCTO_MAXIMO,
   ID_VENTA_MAXIMO,
   MONTO_RECIBIDO_MAXIMO,
+  motivoAnulacionCuerpoSchema,
   PAGINA_MAXIMA,
 } from "../ventas/ventas.schemas.js";
 
@@ -201,8 +201,8 @@ export const anularCambioParametrosSchema = consultarCambioSchema;
 
 /**
  * Contrato de entrada del body de `POST /api/cambios-mercaderia/:idCambio/anulacion`: `{ motivo }` obligatorio,
- * de 1 a 200 caracteres tras recortar. Es el mismo esquema que la anulación de ventas (baja y modificación son
- * una sola operación y no hay un campo que las distinga). Un `idUsuario` en el body se descarta: quien anula
- * sale siempre del token.
+ * de 1 a 200 caracteres tras recortar (`motivoAnulacionCuerpoSchema`, de ventas). Baja y modificación son una sola
+ * operación y no hay un campo que las distinga. Un `idUsuario` en el body se descarta: quien anula sale siempre
+ * del token.
  */
-export const anularCambioCuerpoSchema = anularVentaCuerpoSchema;
+export const anularCambioCuerpoSchema = motivoAnulacionCuerpoSchema;

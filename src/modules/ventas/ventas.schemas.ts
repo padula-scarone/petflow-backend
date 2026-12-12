@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { textoLibre } from "../inventario/inventario.texto.js";
 
 // --- HELPERS DE VALIDACIÓN ---
 
@@ -507,19 +508,40 @@ export const anularVentaParametrosSchema = consultarVentaSchema;
 /** Largo máximo de `motivo` de la anulación: coincide con la columna VARCHAR(200). */
 export const MOTIVO_ANULACION_LONGITUD_MAXIMA = 200;
 
+/** Mensaje del motivo ausente o que no es texto. */
+const MENSAJE_MOTIVO_ANULACION_OBLIGATORIO = "El motivo de la anulación es obligatorio y debe ser texto";
+
+/** Mensaje del motivo vacío tras recortar. */
+const MENSAJE_MOTIVO_ANULACION_VACIO = "El motivo de la anulación no puede estar vacío";
+
+/** Mensaje del motivo más largo que la columna. */
+const MENSAJE_MOTIVO_ANULACION_LARGO = `El motivo de la anulación admite hasta ${MOTIVO_ANULACION_LONGITUD_MAXIMA} caracteres`;
+
 /**
- * Contrato de entrada del body de `POST /api/ventas/:idVenta/anulacion`: el motivo es obligatorio
- * en la baja (la edición de una venta ocurre en el front antes de confirmarla, no pasa por aquí).
- * Se recorta antes de medirlo, así que
- * un texto de solo espacios se rechaza. Las claves desconocidas (por ejemplo `idUsuario`) se descartan:
- * quien anula sale siempre del token.
+ * Body `{ motivo }` de las anulaciones de cambios de mercadería y de devoluciones: obligatorio, de 1 a 200 caracteres
+ * tras recortar. Las claves desconocidas (por ejemplo `idUsuario`) se descartan: quien anula sale siempre del token.
+ * La anulación de ventas usa su propio esquema, que además rechaza el carácter nulo; pasar estas dos al mismo queda
+ * como deuda técnica.
  * La cadena de validación repite a propósito la de `motivoDescuento` en `registrarVentaSchema` para no
  * tocar el alta, que ya está probada; unificar ambas queda como deuda técnica.
  */
-export const anularVentaCuerpoSchema = z.object({
+export const motivoAnulacionCuerpoSchema = z.object({
   motivo: z
-    .string({ error: "El motivo de la anulación es obligatorio y debe ser texto" })
+    .string({ error: MENSAJE_MOTIVO_ANULACION_OBLIGATORIO })
     .trim()
-    .min(1, "El motivo de la anulación no puede estar vacío")
-    .max(MOTIVO_ANULACION_LONGITUD_MAXIMA, `El motivo de la anulación admite hasta ${MOTIVO_ANULACION_LONGITUD_MAXIMA} caracteres`),
+    .min(1, MENSAJE_MOTIVO_ANULACION_VACIO)
+    .max(MOTIVO_ANULACION_LONGITUD_MAXIMA, MENSAJE_MOTIVO_ANULACION_LARGO),
+});
+
+/**
+ * Contrato de entrada del body de `POST /api/ventas/:idVenta/anulacion`: el motivo es obligatorio
+ * en la baja (la edición de una venta ocurre en el front antes de confirmarla, no pasa por aquí).
+ * Rechaza el carácter nulo (PostgreSQL no lo admite y la escritura fallaba con 500), normaliza a NFC y recorta antes
+ * de medir, así que un texto de solo espacios se rechaza. Las claves desconocidas (por ejemplo `idUsuario`) se descartan:
+ * quien anula sale siempre del token.
+ */
+export const anularVentaCuerpoSchema = z.object({
+  motivo: textoLibre(MENSAJE_MOTIVO_ANULACION_OBLIGATORIO, "El motivo de la anulación")
+    .min(1, MENSAJE_MOTIVO_ANULACION_VACIO)
+    .max(MOTIVO_ANULACION_LONGITUD_MAXIMA, MENSAJE_MOTIVO_ANULACION_LARGO),
 });

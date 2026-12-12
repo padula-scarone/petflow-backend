@@ -1,7 +1,8 @@
 import type { z } from "zod";
 import type { FechaHorarioEntrega } from "../../shared/datos-envio-venta.js";
 import type { Decimal } from "../../shared/decimal.js";
-import type { PagoFiado, RenglonCobroLeido } from "../../shared/pagos-fiado.js";
+import type { EstadoCobro, PagoFiado, RenglonCobroLeido } from "../../shared/pagos-fiado.js";
+import type { ReversionDePago } from "../../shared/reparto-reversion-cobro.js";
 import type { Deudor } from "../deudores/deudores.types.js";
 import type { DecimalExacto } from "../inventario/inventario.types.js";
 import type {
@@ -182,8 +183,10 @@ export type FilaHistorialVenta = {
    */
   numeroComprobante: string | null;
   fechaHora: Date;
-  /** Origen de la ventana de anulación si existe: nulo mientras el fiado no se cobra. */
+  /** Instante del pago; es el origen de la ventana de anulación solo si la venta tiene `pagos_venta`. */
   fechaHoraPago: Date | null;
+  /** `true` si la venta tiene al menos un `pagos_venta` (contado o Liquidar Fiado): decide desde cuándo corre la ventana. */
+  tienePagos: boolean;
   estado: EstadoVentaHistorial;
   montoTotalCentavos: number;
   /** @deprecated Texto libre de las ventas anteriores al vínculo con deudores; las ventas nuevas lo dejan nulo. */
@@ -257,8 +260,8 @@ export type VentaHistorial = {
   fechaHora: string;
   estado: EstadoVentaHistorial;
   /**
-   * Hasta cuándo se puede anular (ISO 8601): `LIMITE_MINUTOS_ANULACION` minutos desde el pago
-   * (o desde la venta si no hay pago). Nulo si la venta está ANULADA.
+   * Hasta cuándo se puede anular (ISO 8601): `LIMITE_MINUTOS_ANULACION` minutos desde el pago si la venta tiene
+   * `pagos_venta` y desde la venta si no (un fiado, aun completado por cobros). Nulo si la venta está ANULADA.
    */
   fechaHoraLimiteModificacion: string | null;
   /** Monto total como texto con 2 decimales, igual que en el alta. */
@@ -611,14 +614,12 @@ export type VentaAnulable = {
   numeroComprobante: string | null;
   /** Cualquier estado: el service rechaza ANULADA. */
   estado: EstadoVentaHistorial;
-  /** Origen de la ventana si la venta no tiene fecha de pago. */
+  /** Origen de la ventana si la venta no tiene `pagos_venta` o no tiene fecha de pago. */
   fechaHora: Date;
-  /** Origen de la ventana si existe: nulo mientras el fiado no se cobra. */
+  /** Origen de la ventana si la venta tiene `pagos_venta`. */
   fechaHoraPago: Date | null;
-  /** `true` si la venta tiene al menos un cobro en `detalles_cobro_deudor`, sin importar su estado: no se puede anular. */
-  tieneCobros: boolean;
-  /** `true` si la venta tiene al menos un cambio de mercadería ACTIVO vinculado: no se puede anular. Los ANULADOS no cuentan. */
-  tieneCambiosActivos: boolean;
+  /** `true` si tiene al menos un `pagos_venta` (contado o Liquidar Fiado); un fiado, aun completado por cobros, no tiene. */
+  tienePagos: boolean;
 };
 
 /** Resultado de `evaluarAnulacion`: la venta se puede anular y estos son los datos para transicionarla. */
@@ -627,10 +628,81 @@ export type DecisionAnulacion = {
   numeroComprobante: string | null;
   /** Estado leído: la transición exige que siga siendo este al momento de escribir. */
   estadoAnterior: EstadoVentaAnulable;
+  /** Si la venta tenía `pagos_venta` al evaluar la ventana. */
+  tienePagos: boolean;
   /** Instante mínimo vigente: la fecha de referencia de la venta debe ser mayor o igual a este valor. */
   limiteVentana: Date;
   /** Instante de la anulación: el mismo `ahora` de la evaluación, para que ventana y auditoría usen un único reloj. */
   fechaHoraAnulacion: Date;
+};
+
+// --- ANULACIÓN DE VENTA: REVERSIÓN DE LOS COBROS DE DEUDOR ---
+
+/** Un pago de un cobro que la anulación va a revertir en parte, con lo que ya se le revirtió antes. */
+export type PagoDeCobroARevertir = {
+  idPago: number;
+  idMedioPago: number;
+  nombreMedioPago: string;
+  montoBase: Decimal;
+  porcentajeAplicado: Decimal;
+  montoFinal: Decimal;
+  montoBaseRevertido: Decimal;
+  montoFinalRevertido: Decimal;
+};
+
+/** Un cobro con un renglón ACTIVO de la venta que se anula (a lo sumo uno por cobro: lo exige la base). */
+export type CobroARevertir = {
+  idCobroDeudor: number;
+  numeroRecibo: string | null;
+  /** Estado de la caja de ESE cobro: tiene que estar abierta. */
+  estadoCaja: "ABIERTA" | "CERRADA";
+  /** El renglón ACTIVO de la venta y lo que el cobro le aplicó. */
+  idDetalle: number;
+  monto: Decimal;
+  /** Renglones ACTIVOS del cobro antes de esta operación, incluido el de esta venta. */
+  cantidadRenglonesActivos: number;
+  /** Ordenados por id. */
+  pagos: PagoDeCobroARevertir[];
+};
+
+/** Lo que se lee para revertir los cobros, ya con la venta y esos cobros bloqueados. */
+export type LecturaReversionVenta = {
+  tienePagos: boolean;
+  /** `true` si hay al menos una sesión de caja abierta (cualquiera). */
+  hayCajaAbierta: boolean;
+  /** `true` si hay al menos un cambio de mercadería ACTIVO vinculado. Los ANULADOS no cuentan. */
+  tieneCambiosActivos: boolean;
+  cobros: CobroARevertir[];
+};
+
+/** Lo revertido de un medio de pago de un cobro por ESTA anulación. */
+export type PagoRevertido = {
+  idMedioPago: number;
+  nombreMedioPago: string;
+  montoBaseCentavos: number;
+  montoFinalCentavos: number;
+};
+
+/** Lo revertido de un cobro por ESTA anulación (no el acumulado). */
+export type CobroRevertido = {
+  idCobroDeudor: number;
+  numeroRecibo: string | null;
+  /** Estado en que queda el cobro: ACTIVO si todavía le quedan otras ventas. */
+  estado: EstadoCobro;
+  montoRevertidoCentavos: number;
+  montoFinalRevertidoCentavos: number;
+  pagos: PagoRevertido[];
+};
+
+/** Resultado de `evaluarReversionDeAnulacion`: todo lo que hay que escribir de los cobros. */
+export type DecisionReversionVenta = {
+  /** Renglones ACTIVOS de la venta, que pasan a ANULADO con origen VENTA. */
+  idsRenglones: number[];
+  /** Cobros que se quedan sin ningún renglón activo y pasan a ANULADO. */
+  idsCobrosAAnular: number[];
+  /** Filas a insertar en `reversiones_pago_cobro_deudor`. */
+  reversiones: ReversionDePago[];
+  cobrosRevertidos: CobroRevertido[];
 };
 
 // --- ANULACIÓN DE VENTA: DATOS PERSISTIDOS Y RESPUESTA HTTP ---
@@ -644,6 +716,23 @@ export type AnulacionPersistida = {
   fechaHoraAnulacion: Date;
   /** Motivo recortado, tal como quedó guardado. */
   motivo: string;
+  /** Vacío si la venta no tenía cobros de deudor activos. */
+  cobrosRevertidos: CobroRevertido[];
+};
+
+/** Lo revertido de un cobro en la respuesta: importes como texto con 2 decimales. */
+export type CobroRevertidoRespuesta = {
+  idCobroDeudor: number;
+  numeroRecibo: string | null;
+  estado: EstadoCobro;
+  montoRevertido: string;
+  montoFinalRevertido: string;
+  pagos: Array<{
+    idMedioPago: number;
+    nombreMedioPago: string;
+    montoBase: string;
+    montoFinal: string;
+  }>;
 };
 
 /** Respuesta exitosa de `POST /api/ventas/:idVenta/anulacion`. */
@@ -663,6 +752,8 @@ export type AnularVentaResponse = {
       motivo: string;
     };
   };
+  /** Siempre presente: `[]` si la venta no tenía cobros de deudor. */
+  cobrosRevertidos: CobroRevertidoRespuesta[];
 };
 
 // --- ANULACIÓN DE VENTA: AUDITORÍA EN LA CONSULTA ---

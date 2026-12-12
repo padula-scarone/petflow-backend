@@ -270,7 +270,7 @@ export const anularDevolucionParametrosSchema = consultarDevolucionSchema;
 
 /**
  * Contrato de entrada del body de `POST /api/devoluciones/:idCambio/anulacion`: `{ motivo }` obligatorio, de 1 a 200
- * caracteres tras recortar (un texto de solo espacios se rechaza como vacio). Es el mismo esquema que la anulacion de ventas
- * y de cambios, y la columna `motivo_anulacion` es VARCHAR(200). Un `idUsuario` en el body se descarta: quien anula sale del token.
+ * caracteres tras recortar (un texto de solo espacios se rechaza como vacio). Es el mismo esquema que la anulacion de
+ * cambios, y la columna `motivo_anulacion` es VARCHAR(200). Un `idUsuario` en el body se descarta: quien anula sale del token.
  */
 export const anularDevolucionCuerpoSchema = anularCambioCuerpoSchema;

@@ -133,9 +133,9 @@ export const anularCobroParametrosSchema = consultarCobroSchema;
 /**
  * Contrato de entrada del body de la anulacion de un cobro: `motivo` obligatorio, de 1 a 200 caracteres tras recortar
  * (columna VARCHAR(200), el mismo largo que en la anulacion de ventas). Usa `textoLibre`: rechaza el caracter nulo
- * (PostgreSQL no lo admite y daria 500), normaliza a NFC y recorta. No es el esquema de la anulacion de ventas porque
- * aquel todavia no rechaza ese caracter. Las claves desconocidas (por ejemplo `idUsuario`) se descartan: quien anula
- * sale siempre del token.
+ * (PostgreSQL no lo admite y daria 500), normaliza a NFC y recorta. La anulacion de ventas valida igual con su propio
+ * esquema (unificarlos queda como deuda tecnica). Las claves desconocidas (por ejemplo `idUsuario`) se descartan: quien
+ * anula sale siempre del token.
  */
 export const anularCobroCuerpoSchema = z.object({
   motivo: textoLibre("El motivo de la anulación es obligatorio y debe ser texto", "El motivo de la anulación")
