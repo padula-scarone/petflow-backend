@@ -1,31 +1,38 @@
-import type { Prisma } from "../../generated/prisma/client.js";
+import { Prisma } from "../../generated/prisma/client.js";
 import { convertirFechaHorarioEntrega, type FechaHorarioEntrega } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto, textoAFechaCalendario } from "../../shared/fecha-calendario.js";
 import { textoAHoraDelDia } from "../../shared/hora-del-dia.js";
 import { convertirRenglonCobroLeido, SELECCION_RENGLON_COBRO } from "../../shared/pagos-fiado.js";
 import { prisma } from "../../shared/prisma.js";
-import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
+import {
+  ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS,
+  esErrorDeBloqueoSimultaneo,
+  TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS,
+} from "../../shared/transaccion-bloqueo-venta.js";
 import { construirCondicionCambiosActivos } from "../cambios-mercaderia/cambios-mercaderia.repository.js";
 import type { Deudor } from "../deudores/deudores.types.js";
 import { construirSqlCantidadYaDevueltaPorProducto } from "../devoluciones/devoluciones.repository.js";
 import type { DecimalExacto } from "../inventario/inventario.types.js";
 import {
+  crearErrorAnulacionConOperacionEnCurso,
   crearErrorAnulacionSimultanea,
   crearErrorDobleCobro,
   crearErrorFiadoConCobros,
   crearErrorNegocio,
   crearErrorStockInsuficiente,
-  crearErrorVentaConCambios,
 } from "./ventas.errors.js";
 import type {
   AnulacionPersistida,
   AnularVentaInput,
+  CobroARevertir,
   CobroFiadoCalculado,
   DecisionAnulacion,
+  DecisionReversionVenta,
   CobroFiadoPersistido,
   EstadoVenta,
   FiltroHistorialVentas,
+  LecturaReversionVenta,
   LiquidarFiadoInput,
   MedioPagoVigente,
   PagoCobroCalculado,
@@ -100,10 +107,13 @@ type CalcularVenta = (
 type CalcularCobroFiado = (venta: VentaAdeudada | null, medios: MedioPagoVigente[]) => CobroFiadoCalculado;
 
 /**
- * Función de evaluación de la anulación que inyecta el service; recibe la venta (o `null`) y si hay una caja abierta.
+ * Función de evaluación de la anulación que inyecta el service; recibe la venta (o `null`).
  * Lanza el error de negocio que corresponda o devuelve el estado a anular y el límite de la ventana.
  */
-type EvaluarAnulacion = (venta: VentaAnulable | null, hayCajaAbierta: boolean) => DecisionAnulacion;
+type EvaluarAnulacion = (venta: VentaAnulable | null) => DecisionAnulacion;
+
+/** Segunda evaluación de la anulación, con la venta y sus cobros ya bloqueados: qué revertir de cada cobro. */
+type EvaluarReversion = (decision: DecisionAnulacion, lectura: LecturaReversionVenta) => DecisionReversionVenta;
 
 // --- ALTA DE VENTA ---
 
@@ -418,151 +428,325 @@ export async function liquidarFiadoAtomico(
 
 // --- ANULACIÓN DE VENTA ---
 
+/** Un medio de pago de un cobro tal como sale del `json_agg` de la lectura: los importes como texto. */
+type PagoDeCobroJson = {
+  idPago: number;
+  idMedioPago: number;
+  nombreMedioPago: string;
+  montoBase: string;
+  porcentajeAplicado: string;
+  montoFinal: string;
+  baseRevertida: string;
+  finalRevertido: string;
+};
+
+/** Un cobro con un renglón activo de la venta tal como sale del `json_agg` de la lectura. */
+type CobroDeVentaJson = {
+  idCobroDeudor: number;
+  numeroRecibo: string | null;
+  estadoCaja: "ABIERTA" | "CERRADA";
+  idDetalle: number;
+  monto: string;
+  cantidadRenglonesActivos: number;
+  pagos: unknown;
+};
+
+/** La única fila de la lectura de la anulación: las colecciones llegan como `json_agg`. */
+type FilaAnulacionVenta = {
+  tienePagos: boolean;
+  hayCajaAbierta: boolean;
+  items: unknown;
+  cobros: unknown;
+};
+
 /**
- * Anula una venta y repone su stock en una única transacción.
- * Es la única capa que toca Prisma en esta acción. Si algo falla (venta, ventana, caja, carrera, BD)
- * se revierte todo: no queda la venta anulada sin stock repuesto ni stock repuesto sin anular.
- * Usa el nivel de aislamiento predeterminado (READ COMMITTED) a propósito: ante dos operaciones simultáneas
- * sobre la misma venta, la segunda espera el bloqueo de fila de la primera y luego ve el estado ya cambiado (409),
- * sin error de serialización.
- * Baja lógica: no se borra ni se edita ningún pago ni `idCaja`; la reversión de caja es pasar a ANULADA.
+ * Comprueba que una columna `json_agg` haya llegado ya interpretada como arreglo (lo hace el adaptador). Si llegara como
+ * texto, el recorrido daría cualquier cosa sin avisar; es preferible cortar la transacción.
+ * @param valor Valor de la columna.
+ * @param columna Nombre de la columna, para el mensaje.
+ * @returns El mismo valor, como arreglo.
+ * @throws {Error} Si no es un arreglo.
+ */
+function exigirArreglo<Elemento>(valor: unknown, columna: string): Elemento[] {
+  if (!Array.isArray(valor)) {
+    // El valor no va en el mensaje: solo qué columna falló y con qué tipo llegó
+    throw new Error(`La columna "${columna}" de la anulacion de venta no llego como arreglo (llego ${typeof valor})`);
+  }
+  return valor as Elemento[];
+}
+
+/**
+ * Lee en una sola consulta todo lo que hace falta con la venta ya bloqueada: si tiene `pagos_venta`, si hay una caja
+ * abierta, sus ítems y cada cobro con un renglón ACTIVO de ella (con su caja, sus renglones activos, sus medios y lo
+ * ya revertido). Se hace junta para ahorrar viajes a la base mientras hay filas bloqueadas.
+ * Los NUMERIC van como texto para no pasar por coma flotante.
+ * @param transaccion Cliente de la transacción, con la venta y sus cobros ya bloqueados.
+ * @param idVenta Id de la venta.
+ * @returns La fila leída.
+ * @throws {Error} Si la base no devolviera ninguna fila.
+ */
+async function leerVentaParaAnular(transaccion: Prisma.TransactionClient, idVenta: number): Promise<FilaAnulacionVenta> {
+  // Los ítems van ordenados por producto: dos anulaciones simultáneas que comparten productos bloquean esas filas
+  // en el mismo orden y no se traban entre sí (deadlock)
+  const filas = await transaccion.$queryRaw<FilaAnulacionVenta[]>(Prisma.sql`
+    SELECT EXISTS (SELECT 1 FROM public.pagos_venta pv WHERE pv.id_venta = ${idVenta}) AS "tienePagos",
+           EXISTS (SELECT 1 FROM public.sesiones_caja sa WHERE sa.estado = 'ABIERTA') AS "hayCajaAbierta",
+           (SELECT COALESCE(json_agg(json_build_object(
+                     'idProducto', dv.id_producto,
+                     'cantidad', dv.cantidad::text
+                   ) ORDER BY dv.id_producto, dv.id_detalle), '[]'::json)
+            FROM public.detalles_venta dv
+            WHERE dv.id_venta = ${idVenta}) AS "items",
+           (SELECT COALESCE(json_agg(json_build_object(
+                     'idCobroDeudor', c.id_cobro_deudor,
+                     'numeroRecibo', c.numero_recibo,
+                     'estadoCaja', s.estado::text,
+                     'idDetalle', d.id_detalle_cobro_deudor,
+                     'monto', d.monto::text,
+                     'cantidadRenglonesActivos', (SELECT COUNT(*)
+                                                  FROM public.detalles_cobro_deudor a
+                                                  WHERE a.id_cobro_deudor = c.id_cobro_deudor AND a.estado = 'ACTIVO'),
+                     'pagos', (SELECT COALESCE(json_agg(json_build_object(
+                                        'idPago', p.id_pago_cobro_deudor,
+                                        'idMedioPago', p.id_medio_pago,
+                                        'nombreMedioPago', m.nombre,
+                                        'montoBase', p.monto_base::text,
+                                        'porcentajeAplicado', p.porcentaje_aplicado::text,
+                                        'montoFinal', p.monto_final::text,
+                                        'baseRevertida', (SELECT COALESCE(SUM(r.monto_base), 0)::text
+                                                          FROM public.reversiones_pago_cobro_deudor r
+                                                          WHERE r.id_pago_cobro_deudor = p.id_pago_cobro_deudor),
+                                        'finalRevertido', (SELECT COALESCE(SUM(r.monto_final), 0)::text
+                                                           FROM public.reversiones_pago_cobro_deudor r
+                                                           WHERE r.id_pago_cobro_deudor = p.id_pago_cobro_deudor)
+                                      ) ORDER BY p.id_pago_cobro_deudor), '[]'::json)
+                               FROM public.pagos_cobro_deudor p
+                               JOIN public.medios_pago m ON m.id_medio_pago = p.id_medio_pago
+                               WHERE p.id_cobro_deudor = c.id_cobro_deudor)
+                   ) ORDER BY c.id_cobro_deudor), '[]'::json)
+            FROM public.detalles_cobro_deudor d
+            JOIN public.cobros_deudor c ON c.id_cobro_deudor = d.id_cobro_deudor
+            JOIN public.sesiones_caja s ON s.id_caja = c.id_caja
+            WHERE d.id_venta = ${idVenta} AND d.estado = 'ACTIVO') AS "cobros"
+  `);
+
+  const fila = filas[0];
+  if (fila === undefined) {
+    throw new Error("La lectura de la anulacion de venta no devolvio ninguna fila");
+  }
+  return fila;
+}
+
+/**
+ * Convierte los cobros leídos al tipo que evalúan las reglas, con Decimal exacto.
+ * @param cobros Columna `cobros` de la lectura.
+ * @returns Los cobros con un renglón activo de la venta.
+ * @throws {Error} Si alguna colección no llegó como arreglo.
+ */
+function convertirCobrosARevertir(cobros: unknown): CobroARevertir[] {
+  return exigirArreglo<CobroDeVentaJson>(cobros, "cobros").map((cobro) => ({
+    ...cobro,
+    monto: new Decimal(cobro.monto),
+    pagos: exigirArreglo<PagoDeCobroJson>(cobro.pagos, "pagos").map((pago) => ({
+      idPago: pago.idPago,
+      idMedioPago: pago.idMedioPago,
+      nombreMedioPago: pago.nombreMedioPago,
+      montoBase: new Decimal(pago.montoBase),
+      porcentajeAplicado: new Decimal(pago.porcentajeAplicado),
+      montoFinal: new Decimal(pago.montoFinal),
+      montoBaseRevertido: new Decimal(pago.baseRevertida),
+      montoFinalRevertido: new Decimal(pago.finalRevertido),
+    })),
+  }));
+}
+
+/**
+ * Anula una venta, revierte la parte de cada cobro de deudor aplicada a ella y repone su stock en una única
+ * transacción: es todo o nada y la baja es lógica (nada se borra).
+ * Es la única capa que toca Prisma en esta acción.
+ * Usa el nivel de aislamiento predeterminado (READ COMMITTED) a propósito: quien espera un bloqueo ve después lo que
+ * confirmó el que lo tenía, sin error de serialización.
+ * No edita ni borra pagos ni `idCaja`: la reversión de `pagos_venta` es pasar la venta a ANULADA, y la de un cobro son
+ * filas nuevas en `reversiones_pago_cobro_deudor`. Tampoco toca `monto_recibido`, `vuelto` ni el saldo de la caja.
  * La auditoría (fecha, usuario y motivo) se escribe en el mismo UPDATE que el estado.
  *
- * Concurrencia con el alta de cambios: el alta bloquea la fila de la venta (`FOR UPDATE`) antes de leerla, y el
- * `updateMany` de aquí toma esa misma fila. Si gana el alta, el UPDATE espera y el recuento posterior ve el cambio
- * (409 `VENTA_CON_CAMBIOS`); si gana la anulación, el alta espera y lee la venta ya ANULADA (409). Aquí no se agrega
- * un `FOR UPDATE` antes de leer a propósito: con él, un cobro (Liquidar Fiado) simultáneo se vería ya confirmado y
- * la venta recién cobrada se anularía, en lugar de responder 409.
+ * Orden de bloqueos, que respeta cualquier flujo que tome ambos (la anulación de un cobro y el cobro):
+ * 1. la venta, con el propio `updateMany` condicionado. No se agrega un `FOR UPDATE` antes de leer a propósito: con él,
+ *    un Liquidar Fiado simultáneo se vería ya confirmado y la venta recién cobrada se anularía, en lugar de responder 409;
+ * 2. sus cobros activos, con `SELECT ... FOR UPDATE` ordenado por `id_cobro_deudor`: dos anulaciones de ventas que
+ *    comparten un cobro se hacen una después de la otra. La lista no puede crecer: registrar un cobro de esta venta
+ *    exige bloquearla;
+ * 3. recién entonces se leen cobros, renglones, medios, reversiones, cajas y cambios, para escribir sobre lo vigente.
+ * Cada UPDATE se condiciona al estado anterior y verifica cuántas filas cambió; si no es lo esperado, se revierte todo.
+ * La caja se lee sin bloquear porque hoy nada la cierra; el cierre de caja, cuando exista, tendrá que bloquearla.
  * La espera del bloqueo cuenta dentro del tiempo de la transacción: por eso usa `TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS`.
  * @param input Parámetro de ruta, motivo validado y usuario del token.
- * @param evaluar Evaluación de negocio, ejecutada dentro de la transacción con datos recién leídos.
+ * @param evaluar Reglas que se deciden con la venta sola, ejecutadas dentro de la transacción.
+ * @param evaluarReversion Reglas y reparto de los cobros, ejecutados con la venta y sus cobros ya bloqueados.
  * @returns Los datos de la anulación persistida.
- * @throws {ErrorNegocio} Las de la evaluación (404/409/409/403/409/409), una operación simultánea que cambió
- * el estado de la venta antes de esta (409), un cobro parcial confirmado antes de esta (409 `FIADO_CON_COBROS`) o
- * un cambio de mercadería confirmado antes de esta (409 `VENTA_CON_CAMBIOS`); los dos últimos se detectan tras el
- * bloqueo con un `count`. Se lanza como objeto puro, no como Error.
+ * @throws {ErrorNegocio} Las de las reglas, 409 si la venta o sus cobros cambiaron antes de escribir, o 409 si otra
+ * operación tenía bloqueado lo mismo (`P2028`, `P2034` o un deadlock). Se lanza como objeto puro, no como Error.
  */
 export async function anularVentaAtomica(
   input: AnularVentaInput,
   evaluar: EvaluarAnulacion,
+  evaluarReversion: EvaluarReversion,
 ): Promise<AnulacionPersistida> {
-  return prisma.$transaction(async (transaccion) => {
-    // --- LECTURA Y EVALUACIÓN ---
-    const ventaLeida = await transaccion.venta.findUnique({
-      where: { idVenta: input.idVenta },
-      select: {
-        idVenta: true,
-        numeroComprobante: true,
-        estado: true,
-        fechaHora: true,
-        fechaHoraPago: true,
-        // Cuantos cobros tiene (sin importar el estado): el service rechaza (409) la anulacion de un fiado con cobros
-        _count: { select: { detallesCobroDeudor: true } },
-      },
-    });
-
-    // Cualquier caja abierta sirve (no hace falta la del cobro original). Se lee siempre y el service decide
-    // si hace falta: así la regla "solo una venta con cobro exige caja" queda fuera del repositorio
-    const cajaAbierta = await transaccion.sesionCaja.findFirst({
-      where: { estado: "ABIERTA" },
-      select: { idCaja: true },
-    });
-
-    // Cambios ACTIVOS vinculados a la venta: el service rechaza (409) la anulacion si hay alguno
-    const cambiosActivos = await transaccion.cambioMercaderia.count({
-      where: construirCondicionCambiosActivos(input.idVenta),
-    });
-
-    const decision = evaluar(
-      ventaLeida === null
-        ? null
-        : {
-            idVenta: ventaLeida.idVenta,
-            numeroComprobante: ventaLeida.numeroComprobante,
-            estado: ventaLeida.estado,
-            fechaHora: ventaLeida.fechaHora,
-            fechaHoraPago: ventaLeida.fechaHoraPago,
-            tieneCobros: ventaLeida._count.detallesCobroDeudor > 0,
-            tieneCambiosActivos: cambiosActivos > 0,
+  try {
+    return await prisma.$transaction(
+      async (transaccion) => {
+        // --- LECTURA Y EVALUACIÓN ---
+        const ventaLeida = await transaccion.venta.findUnique({
+          where: { idVenta: input.idVenta },
+          select: {
+            idVenta: true,
+            numeroComprobante: true,
+            estado: true,
+            fechaHora: true,
+            fechaHoraPago: true,
+            // Si tiene `pagos_venta` la ventana corre desde el pago; si no, desde la venta
+            _count: { select: { pagos: true } },
           },
-      cajaAbierta !== null,
+        });
+
+        const decision = evaluar(
+          ventaLeida === null
+            ? null
+            : {
+                idVenta: ventaLeida.idVenta,
+                numeroComprobante: ventaLeida.numeroComprobante,
+                estado: ventaLeida.estado,
+                fechaHora: ventaLeida.fechaHora,
+                fechaHoraPago: ventaLeida.fechaHoraPago,
+                tienePagos: ventaLeida._count.pagos > 0,
+              },
+        );
+
+        // La base exige (CHECK) que un anulado tenga toda su auditoría: venta, renglones y cobros usan la misma
+        const auditoria = {
+          fechaHoraAnulacion: decision.fechaHoraAnulacion,
+          // Quien anula sale del token (input.idUsuario), no del vendedor original de la venta
+          idUsuarioAnulacion: input.idUsuario,
+          motivoAnulacion: input.motivo,
+        };
+
+        // --- CAMBIO DE ESTADO CONDICIONADO (bloquea la venta) ---
+        // El estado y la ventana se exigen en el where del UPDATE y no en un if después del SELECT:
+        // entre la lectura y la escritura otra transacción pudo cobrar o anular esta venta, y un if sobre
+        // lo leído la dejaría pasar dos veces. El UPDATE toma el bloqueo de fila y, si otra transacción la cambió,
+        // vuelve a evaluar el where sobre la fila nueva: no coincide, count vale 0 y se aborta con 409.
+        // La ventana es la de `calcularFechaReferenciaAnulacion`. Prisma no tiene COALESCE, así que "con pagos:
+        // fechaHoraPago ?? fechaHora; sin pagos: fechaHora" se escribe como tres ramas de un OR
+        const actualizadas = await transaccion.venta.updateMany({
+          where: {
+            idVenta: input.idVenta,
+            estado: decision.estadoAnterior,
+            OR: [
+              { pagos: { none: {} }, fechaHora: { gte: decision.limiteVentana } },
+              { pagos: { some: {} }, fechaHoraPago: { gte: decision.limiteVentana } },
+              { pagos: { some: {} }, fechaHoraPago: null, fechaHora: { gte: decision.limiteVentana } },
+            ],
+          },
+          // Una venta ya ANULADA nunca coincide con el where, así que su auditoría original no se pisa
+          data: { estado: "ANULADA", ...auditoria },
+        });
+        if (actualizadas.count !== 1) {
+          throw crearErrorAnulacionSimultanea(input.idVenta);
+        }
+
+        // --- BLOQUEO DE LOS COBROS ---
+        // Después de la venta y ordenados por id: el mismo orden para todos, sin deadlocks entre anulaciones.
+        // Prisma no tiene FOR UPDATE: SQL crudo con los valores como parámetros
+        await transaccion.$queryRaw(Prisma.sql`
+          SELECT id_cobro_deudor
+          FROM public.cobros_deudor
+          WHERE id_cobro_deudor IN (SELECT id_cobro_deudor FROM public.detalles_cobro_deudor
+                                    WHERE id_venta = ${input.idVenta} AND estado = 'ACTIVO')
+          ORDER BY id_cobro_deudor
+          FOR UPDATE
+        `);
+
+        // --- LECTURA DE LO QUE SE VA A ESCRIBIR ---
+        // Siempre DESPUÉS de bloquear: en READ COMMITTED cada sentencia ya ve lo que confirmó quien tenía el bloqueo antes
+        const fila = await leerVentaParaAnular(transaccion, input.idVenta);
+        // Cambios ACTIVOS vinculados a la venta: el alta de un cambio la bloquea, así que ya no puede aparecer otro
+        const cambiosActivos = await transaccion.cambioMercaderia.count({
+          where: construirCondicionCambiosActivos(input.idVenta),
+        });
+
+        const reversion = evaluarReversion(decision, {
+          tienePagos: fila.tienePagos,
+          hayCajaAbierta: fila.hayCajaAbierta,
+          tieneCambiosActivos: cambiosActivos > 0,
+          cobros: convertirCobrosARevertir(fila.cobros),
+        });
+
+        // --- RENGLONES Y COBROS ---
+        if (reversion.idsRenglones.length > 0) {
+          const renglones = await transaccion.detalleCobroDeudor.updateMany({
+            where: { idDetalleCobroDeudor: { in: reversion.idsRenglones }, estado: "ACTIVO" },
+            // El origen distingue este caso del renglón que se anula porque se anuló su cobro completo
+            data: { estado: "ANULADO", origenAnulacion: "VENTA", ...auditoria },
+          });
+          if (renglones.count !== reversion.idsRenglones.length) {
+            throw crearErrorAnulacionSimultanea(input.idVenta);
+          }
+        }
+
+        // Solo los cobros que se quedan sin ningún renglón activo: el resto sigue ACTIVO por las otras ventas
+        if (reversion.idsCobrosAAnular.length > 0) {
+          const cobros = await transaccion.cobroDeudor.updateMany({
+            where: { idCobroDeudor: { in: reversion.idsCobrosAAnular }, estado: "ACTIVO" },
+            data: { estado: "ANULADO", ...auditoria },
+          });
+          if (cobros.count !== reversion.idsCobrosAAnular.length) {
+            throw crearErrorAnulacionSimultanea(input.idVenta);
+          }
+        }
+
+        // Solo se insertan: los pagos originales no se modifican y lo neto de un medio es su monto menos sus reversiones
+        if (reversion.reversiones.length > 0) {
+          await transaccion.reversionPagoCobroDeudor.createMany({
+            data: reversion.reversiones.map((filaReversion) => ({
+              idDetalleCobroDeudor: filaReversion.idDetalle,
+              idPagoCobroDeudor: filaReversion.idPago,
+              montoBase: new Decimal(filaReversion.montoBaseCentavos).div(100).toFixed(2),
+              montoFinal: new Decimal(filaReversion.montoFinalCentavos).div(100).toFixed(2),
+            })),
+          });
+        }
+
+        // --- REPOSICIÓN DE STOCK ---
+        // Va después de verificar los count: solo la transacción que ganó la transición repone, así el stock
+        // vuelve una sola vez
+        for (const item of exigirArreglo<{ idProducto: number; cantidad: string }>(fila.items, "items")) {
+          // Incremento atómico en la BD con el decimal exacto leído: sin pasar por coma flotante ni leer el stock antes.
+          // Sin tope ni conversión UNIDAD/GRANEL: se devuelve al mismo producto la cantidad que salió
+          await transaccion.producto.update({
+            where: { idProducto: item.idProducto },
+            data: { stockFisico: { increment: item.cantidad } },
+          });
+        }
+
+        return {
+          idVenta: input.idVenta,
+          numeroComprobante: decision.numeroComprobante,
+          estadoAnterior: decision.estadoAnterior,
+          fechaHoraAnulacion: decision.fechaHoraAnulacion,
+          motivo: input.motivo,
+          cobrosRevertidos: reversion.cobrosRevertidos,
+        };
+      },
+      { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS, maxWait: ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS },
     );
-
-    // --- CAMBIO DE ESTADO CONDICIONADO ---
-    // El estado y la ventana se exigen en el where del UPDATE y no en un if después del SELECT:
-    // entre la lectura y la escritura otra transacción pudo cobrar o anular esta venta, y un if sobre
-    // lo leído la dejaría pasar dos veces. El UPDATE toma el bloqueo de fila y, si otra transacción la cambió,
-    // vuelve a evaluar el where sobre la fila nueva: no coincide, count vale 0 y se aborta con 409.
-    // Prisma no tiene COALESCE: "fechaHoraPago ?? fechaHora" se expresa con OR
-    // (pago reciente, o sin pago y venta reciente).
-    const actualizadas = await transaccion.venta.updateMany({
-      where: {
-        idVenta: input.idVenta,
-        estado: decision.estadoAnterior,
-        OR: [
-          { fechaHoraPago: { gte: decision.limiteVentana } },
-          { fechaHoraPago: null, fechaHora: { gte: decision.limiteVentana } },
-        ],
-      },
-      // La auditoría va en el mismo UPDATE que el estado: o se anula con su quién, cuándo y por qué, o no se escribe nada.
-      // Una venta ya ANULADA nunca coincide con el where, así que su auditoría original no se pisa.
-      // Quien anula sale del token (input.idUsuario), no del vendedor original de la venta.
-      data: {
-        estado: "ANULADA",
-        fechaHoraAnulacion: decision.fechaHoraAnulacion,
-        idUsuarioAnulacion: input.idUsuario,
-        motivoAnulacion: input.motivo,
-      },
-    });
-    if (actualizadas.count !== 1) {
-      throw crearErrorAnulacionSimultanea(input.idVenta);
+  } catch (errorCapturado) {
+    // Un bloqueo que no se liberó a tiempo (o un conflicto que la base abortó) no es un error del servidor: no se guardó
+    // nada y reintentar es válido. Cualquier otro valor (errores de negocio, BD caída) sigue su camino
+    if (esErrorDeBloqueoSimultaneo(errorCapturado)) {
+      throw crearErrorAnulacionConOperacionEnCurso(input.idVenta);
     }
-
-    // Rechequeo de cobros: con la fila ya bloqueada, un cobro parcial confirmado entre la lectura y el UPDATE no lo habria
-    // frenado el where (no modifica la fila de la venta). Es una sentencia nueva en READ COMMITTED: ve el cobro,
-    // y el rollback deshace el cambio de estado. Va antes de reponer stock para no hacer trabajo que se va a revertir.
-    const cobrosRegistrados = await transaccion.detalleCobroDeudor.count({ where: { idVenta: input.idVenta } });
-    if (cobrosRegistrados > 0) {
-      throw crearErrorFiadoConCobros(input.idVenta, "anular");
-    }
-
-    // Rechequeo de cambios, por el mismo motivo: el alta de un cambio no modifica la fila de la venta (solo la bloquea),
-    // asi que el where del UPDATE no la frena. Si un alta se confirmo entre la lectura y el UPDATE, este count lo ve y el
-    // rollback deshace el cambio de estado. Desde aqui ningun alta puede colarse: la fila ya esta tomada.
-    const cambiosActivosTrasBloqueo = await transaccion.cambioMercaderia.count({
-      where: construirCondicionCambiosActivos(input.idVenta),
-    });
-    if (cambiosActivosTrasBloqueo > 0) {
-      throw crearErrorVentaConCambios(input.idVenta);
-    }
-
-    // --- REPOSICIÓN DE STOCK ---
-    // Va DESPUÉS de verificar el count: solo la transacción que ganó la transición repone, así el stock
-    // vuelve una sola vez. Los detalles se leen aquí adentro, ya con la venta bloqueada por esta transacción.
-    const detalles = await transaccion.detalleVenta.findMany({
-      where: { idVenta: input.idVenta },
-      // Orden fijo por producto: dos anulaciones simultáneas que comparten productos bloquean las filas
-      // en el mismo orden y no se traban entre sí (deadlock)
-      orderBy: [{ idProducto: "asc" }, { idDetalle: "asc" }],
-      select: { idProducto: true, cantidad: true },
-    });
-    for (const detalle of detalles) {
-      // Incremento atómico en la BD con el decimal exacto leído: sin pasar por coma flotante ni leer el stock antes.
-      // Sin tope ni conversión UNIDAD/GRANEL: se devuelve al mismo producto la cantidad que salió
-      await transaccion.producto.update({
-        where: { idProducto: detalle.idProducto },
-        data: { stockFisico: { increment: detalle.cantidad } },
-      });
-    }
-
-    return {
-      idVenta: input.idVenta,
-      numeroComprobante: decision.numeroComprobante,
-      estadoAnterior: decision.estadoAnterior,
-      fechaHoraAnulacion: decision.fechaHoraAnulacion,
-      motivo: input.motivo,
-    };
-  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS });
+    throw errorCapturado;
+  }
 }
 
 // --- LECTURAS AGRUPADAS DE CAMBIOS Y PAGOS ---
@@ -810,6 +994,8 @@ export async function buscarHistorialVentas(
           deudor: { select: SELECCION_DEUDOR_RESUMIDO },
           origen: true,
           modalidadEntrega: true,
+          // Si tiene `pagos_venta` la ventana de anulación corre desde el pago; si no, desde la venta
+          _count: { select: { pagos: true } },
         },
       });
       const totalRegistros = await transaccion.venta.count({ where: condicion });
@@ -830,6 +1016,7 @@ export async function buscarHistorialVentas(
           numeroComprobante: fila.numeroComprobante,
           fechaHora: fila.fechaHora,
           fechaHoraPago: fila.fechaHoraPago,
+          tienePagos: fila._count.pagos > 0,
           estado: fila.estado,
           montoTotalCentavos: aCentavos(fila.montoTotal),
           clienteReferencia: fila.clienteReferencia,

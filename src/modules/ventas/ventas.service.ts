@@ -14,7 +14,10 @@ import { esVentaFiada } from "../../shared/es-fiado.js";
 import { calcularHoyArgentina, HORAS_DESFASE_ARGENTINA_RESPECTO_UTC } from "../../shared/fecha-argentina.js";
 import { calcularImporteAdeudado } from "../../shared/importe-adeudado.js";
 import { armarPagosFiado } from "../../shared/pagos-fiado.js";
+import { repartirReversionCobro, type ReversionDePago } from "../../shared/reparto-reversion-cobro.js";
 import {
+  crearErrorAnulacionSimultanea,
+  crearErrorCajaDelCobroCerrada,
   crearErrorFiadoConCobros,
   crearErrorNegocio,
   crearErrorSinCajaParaAnular,
@@ -31,16 +34,20 @@ import type {
   AnularVentaResponse,
   CobroFiadoCalculado,
   CobroFiadoPersistido,
+  CobroRevertido,
+  CobroRevertidoRespuesta,
   ConsultarHistorialInput,
   ConsultarHistorialResponse,
   ConsultarVentaInput,
   ConsultarVentaResponse,
   DecisionAnulacion,
+  DecisionReversionVenta,
   EstadoVentaHistorial,
   FilaHistorialVenta,
   FiltroHistorialVentas,
   ItemVentaConsultado,
   ItemVentaDetallado,
+  LecturaReversionVenta,
   LiquidarFiadoInput,
   LiquidarFiadoResponse,
   MedioPagoVigente,
@@ -65,7 +72,8 @@ import type {
 // --- CONSTANTES ---
 
 /**
- * Minutos que dura la ventana para anular una venta, contados desde el pago (o desde la venta si no hay pago).
+ * Minutos que dura la ventana para anular una venta, contados desde el pago si tiene `pagos_venta` y desde la venta
+ * si no tiene (ver `calcularFechaReferenciaAnulacion`).
  * Se exporta para que los cambios de mercadería reutilicen la misma regla.
  */
 export const LIMITE_MINUTOS_ANULACION = 15;
@@ -418,24 +426,37 @@ export function calcularFiltroHistorial(consulta: ConsultarHistorialInput): Filt
 // --- LÍMITE DE ANULACIÓN DE UNA VENTA ---
 
 /**
- * Calcula hasta cuándo se puede anular una venta: `LIMITE_MINUTOS_ANULACION` minutos desde el pago
- * (o desde la venta si no hay pago, como en un fiado pendiente).
+ * Instante desde el que corre la ventana de anulación: con `pagos_venta` (contado o Liquidar Fiado), el pago
+ * (`fechaHoraPago ?? fechaHora`); sin ellos (fiado pendiente o completado por cobros de deudor), la venta: lo que se
+ * cobró después entra por cobros, que tienen su propio plazo, y no vuelve a abrir la ventana de la venta.
+ * La usan la regla pura y el límite que ve el front; el `where` del UPDATE de `anularVentaAtomica` dice lo mismo en SQL.
+ * @param venta Fechas de la venta y si tiene `pagos_venta`.
+ * @returns El instante de referencia.
+ */
+function calcularFechaReferenciaAnulacion(venta: { fechaHora: Date; fechaHoraPago: Date | null; tienePagos: boolean }): Date {
+  return venta.tienePagos ? (venta.fechaHoraPago ?? venta.fechaHora) : venta.fechaHora;
+}
+
+/**
+ * Calcula hasta cuándo se puede anular una venta: `LIMITE_MINUTOS_ANULACION` minutos desde la fecha de referencia
+ * (`calcularFechaReferenciaAnulacion`).
  * Es el valor de `fechaHoraLimiteModificacion`: el nombre es del contrato con el front y se mantiene,
  * pero hoy solo representa la ventana de anulación (la edición ocurre en el front, antes de confirmar la venta).
- * ATENCIÓN: es la misma regla que aplica `evaluarAnulacion` (referencia `fechaHoraPago ?? fechaHora` y la misma
- * constante). Si cambia una, hay que cambiar la otra.
+ * ATENCIÓN: es la misma regla que aplican `evaluarAnulacion` y el `where` del UPDATE de `anularVentaAtomica`.
+ * Si cambia una, hay que cambiar las tres.
+ * @param venta Estado, fechas y si la venta tiene `pagos_venta`.
  * @returns El instante límite, o `null` si la venta está ANULADA (ya no tiene ventana).
  */
 export function calcularLimiteModificacionVenta(venta: {
   estado: EstadoVentaHistorial;
   fechaHora: Date;
   fechaHoraPago: Date | null;
+  tienePagos: boolean;
 }): Date | null {
   if (venta.estado === "ANULADA") {
     return null;
   }
-  const fechaReferencia = venta.fechaHoraPago ?? venta.fechaHora;
-  return new Date(fechaReferencia.getTime() + LIMITE_MINUTOS_ANULACION * MILISEGUNDOS_POR_MINUTO);
+  return new Date(calcularFechaReferenciaAnulacion(venta).getTime() + LIMITE_MINUTOS_ANULACION * MILISEGUNDOS_POR_MINUTO);
 }
 
 /**
@@ -600,7 +621,8 @@ export async function consultarVenta(consulta: ConsultarVentaInput): Promise<Con
  * `fechaHoraPago` nulo en un fiado; pagos y `fechaHoraPago` con valor en una venta cobrada).
  */
 function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse["venta"] {
-  const limiteModificacion = calcularLimiteModificacionVenta(venta);
+  // El detalle ya trae los pagos de la venta: con ellos se sabe desde cuándo corre la ventana
+  const limiteModificacion = calcularLimiteModificacionVenta({ ...venta, tienePagos: venta.pagos.length > 0 });
   // Se calcula una vez por venta, no por ítem
   const milesimasVendidasPorProducto = calcularMilesimasVendidasPorProducto(venta.items);
 
@@ -888,29 +910,45 @@ function convertirPagoCobrado(pago: PagoCobroCalculado): PagoCobrado {
 // --- ANULACIÓN DE VENTA: ORQUESTACIÓN ---
 
 /**
- * Anula una venta (baja): evalúa las reglas puras
- * y persiste la transición y la reposición de stock en una única transacción.
- * La evaluación se inyecta al repositorio como función para que corra dentro de la transacción,
- * con la venta y la caja leídas en ese mismo momento y con el reloj tomado en ese instante.
+ * Anula una venta (baja): evalúa las reglas puras y persiste en una única transacción la transición, la reversión de
+ * la parte de cada cobro de deudor aplicada a esa venta y la reposición de stock.
+ * Las dos evaluaciones se inyectan al repositorio como funciones para que corran dentro de la transacción, con datos
+ * leídos en ese mismo momento. El reloj se toma una sola vez, en la primera: es el instante de la ventana y de toda la
+ * auditoría.
  * La anulación deja auditoría (quién, cuándo y por qué) en la misma operación que cambia el estado.
  * @param input Parámetro de ruta y motivo ya validados por Zod, más el usuario del token.
  * @returns Respuesta lista para enviar al frontend.
- * @throws {ErrorNegocio} Si alguna regla de negocio no se cumple (nada queda escrito).
+ * @throws {ErrorNegocio} Si alguna regla de negocio no se cumple o hay otra operación en curso (nada queda escrito).
  */
 export async function anularVenta(input: AnularVentaInput): Promise<AnularVentaResponse> {
-  const anulacion = await anularVentaAtomica(input, (venta, hayCajaAbierta) =>
-    // El reloj se toma aquí, dentro de la transacción: así la espera de conexión o de bloqueos no le regala tiempo a la ventana
-    evaluarAnulacion(input, venta, new Date(), hayCajaAbierta),
+  const anulacion = await anularVentaAtomica(
+    input,
+    // El reloj se toma aquí, dentro de la transacción: así la espera de una conexión no le regala tiempo a la ventana
+    (venta) => evaluarAnulacion(input, venta, new Date()),
+    (decision, lectura) => evaluarReversionDeAnulacion(input.idVenta, decision, lectura),
   );
 
   return {
     exito: true,
-    mensaje:
-      anulacion.estadoAnterior === "COMPLETADA"
-        ? "Venta anulada, cobro revertido y stock repuesto"
-        : "Venta pendiente de pago anulada y stock repuesto",
+    mensaje: construirMensajeAnulacion(anulacion),
     venta: convertirAnulacionPersistida(anulacion),
+    cobrosRevertidos: anulacion.cobrosRevertidos.map(convertirCobroRevertido),
   };
+}
+
+/**
+ * Mensaje de éxito: dice si además de reponer stock se revirtió dinero. Un fiado pendiente sin cobros activos no
+ * revierte nada; uno con cobros sí, aunque la venta no estuviera completada.
+ * @param anulacion Lo persistido.
+ * @returns El mensaje para el usuario.
+ */
+function construirMensajeAnulacion(anulacion: AnulacionPersistida): string {
+  if (anulacion.estadoAnterior === "COMPLETADA") {
+    return "Venta anulada, cobro revertido y stock repuesto";
+  }
+  return anulacion.cobrosRevertidos.length > 0
+    ? "Venta pendiente de pago anulada, cobros revertidos y stock repuesto"
+    : "Venta pendiente de pago anulada y stock repuesto";
 }
 
 // --- ANULACIÓN DE VENTA: REGLAS PURAS ---
@@ -924,26 +962,19 @@ export function calcularLimiteVentana(ahora: Date): Date {
 }
 
 /**
- * Aplica las reglas de negocio de la anulación sin acceder a la base de datos ni al reloj.
+ * Aplica las reglas de la anulación que se deciden con la venta sola, sin acceder a la base de datos ni al reloj.
  * Es pura a propósito: así se prueba con datos de ejemplo sin conectarse a Supabase.
- * El orden de las comprobaciones es parte del contrato: 404, 409 (ya anulada), 409 (fiado con cobros), 403 (ventana),
- * 409 (con cambios activos), 409 (sin caja).
+ * El orden de las comprobaciones es parte del contrato: 404, 409 (ya anulada), 403 (ventana) y, con la venta ya
+ * bloqueada (`evaluarReversionDeAnulacion`), 409 (cambios activos), 409 (caja de un cobro) y 409 (sin caja).
  * @param input Entrada validada de la anulación (solo se usa el id de la venta; el motivo y el usuario los persiste el repositorio).
  * @param venta Venta leída de la BD, o `null` si no existe.
  * @param ahora Instante actual del servidor.
- * @param hayCajaAbierta Si existe al menos una sesión de caja abierta (cualquiera).
  * @returns El estado anterior, el límite de la ventana y el instante de la anulación, para que el repositorio
  * condicione la transición y registre la auditoría con ese mismo instante.
- * @throws {ErrorNegocio} Venta inexistente (404), ya anulada (409), fiado con cobros (409 `FIADO_CON_COBROS`),
- * ventana vencida (403), venta con cambios activos (409 `VENTA_CON_CAMBIOS`) o venta con cobro sin caja abierta (409).
+ * @throws {ErrorNegocio} Venta inexistente (404), ya anulada (409) o ventana vencida (403 `PLAZO_VENCIDO`).
  * Se lanza como objeto puro, no como Error.
  */
-export function evaluarAnulacion(
-  input: AnularVentaInput,
-  venta: VentaAnulable | null,
-  ahora: Date,
-  hayCajaAbierta: boolean,
-): DecisionAnulacion {
+export function evaluarAnulacion(input: AnularVentaInput, venta: VentaAnulable | null, ahora: Date): DecisionAnulacion {
   if (venta === null) {
     throw crearErrorNegocio(`La venta ${input.idVenta} no existe`, 404);
   }
@@ -951,39 +982,118 @@ export function evaluarAnulacion(
   if (venta.estado === "ANULADA") {
     throw crearErrorVentaYaAnulada(venta.idVenta);
   }
-  // Un fiado con cobros no se anula, sin importar su estado (un fiado completado por cobros tambien los tiene):
-  // anularlo repondria el stock pero no revertiria lo cobrado, que ya ingreso en la caja de cada cobro.
-  // Va antes de la ventana: el motivo real del rechazo es mas util que un 403 por tiempo
-  if (venta.tieneCobros) {
-    throw crearErrorFiadoConCobros(venta.idVenta, "anular");
-  }
 
-  // La ventana corre desde el pago si lo hay (un fiado cobrado vuelve a tener 15 min) y si no, desde la venta.
-  // ATENCIÓN: es la misma regla que expone `calcularLimiteModificacionVenta` al front (`fechaHoraLimiteModificacion`).
-  // Si cambia una, hay que cambiar la otra.
+  // ATENCIÓN: es la misma regla que expone `calcularLimiteModificacionVenta` al front (`fechaHoraLimiteModificacion`)
+  // y que repite el `where` del UPDATE en el repositorio. Si cambia una, hay que cambiar las tres.
   const limiteVentana = calcularLimiteVentana(ahora);
-  const fechaReferencia = venta.fechaHoraPago ?? venta.fechaHora;
-  if (fechaReferencia < limiteVentana) {
+  if (calcularFechaReferenciaAnulacion(venta) < limiteVentana) {
     throw crearErrorVentanaAnulacionVencida(LIMITE_MINUTOS_ANULACION);
-  }
-
-  // La anulación repone todo lo vendido: con devoluciones activas, lo ya devuelto entraría dos veces al stock.
-  // Va después de la ventana: si el plazo venció, pedir que anulen las devoluciones no serviría de nada
-  if (venta.tieneCambiosActivos) {
-    throw crearErrorVentaConCambios(venta.idVenta);
-  }
-
-  // Solo una venta con cobro (COMPLETADA) revierte caja y por eso exige una caja abierta; el fiado pendiente solo repone stock
-  if (venta.estado === "COMPLETADA" && !hayCajaAbierta) {
-    throw crearErrorSinCajaParaAnular();
   }
 
   // El mismo `ahora` fija el límite de la ventana y el instante de la anulación: un único reloj por operación
   return {
     numeroComprobante: venta.numeroComprobante,
     estadoAnterior: venta.estado,
+    tienePagos: venta.tienePagos,
     limiteVentana,
     fechaHoraAnulacion: ahora,
+  };
+}
+
+/** Convierte un importe exacto de la base a centavos enteros (con 2 decimales, por 100 es un entero exacto). */
+function importeACentavos(importe: Decimal): number {
+  return importe.times(100).toNumber();
+}
+
+/**
+ * Segunda parte de las reglas de la anulación, con la venta y sus cobros ya bloqueados, y todo lo que hay que escribir
+ * de esos cobros. Pura: no accede a la base ni al reloj.
+ * De cada cobro se revierte solo lo aplicado a ESTA venta: si le quedan otros renglones activos sigue ACTIVO por lo
+ * restante. El reparto entre medios de pago es el mismo de la anulación de un cobro (`repartirReversionCobro`).
+ * @param idVenta Id de la venta que se anula.
+ * @param decision Lo decidido por `evaluarAnulacion`.
+ * @param lectura Cobros, caja y cambios leídos después de bloquear.
+ * @returns Renglones a anular, cobros que quedan sin nada activo, reversiones por medio y lo revertido de cada cobro.
+ * @throws {ErrorNegocio} La venta cambió desde que se evaluó (409), tiene cambios activos (409 `VENTA_CON_CAMBIOS`),
+ * la caja de uno de sus cobros no está abierta (409 `CAJA_DEL_COBRO_CERRADA`) o se cobró con `pagos_venta` y no hay
+ * ninguna caja abierta (409). Se lanza como objeto puro, no como Error.
+ * @throws {Error} Si los montos leídos no cierran (dato roto): lo detecta `repartirReversionCobro`.
+ */
+export function evaluarReversionDeAnulacion(
+  idVenta: number,
+  decision: DecisionAnulacion,
+  lectura: LecturaReversionVenta,
+): DecisionReversionVenta {
+  // La ventana se evaluó según tuviera o no `pagos_venta`: si eso cambió, lo decidido ya no vale
+  if (lectura.tienePagos !== decision.tienePagos) {
+    throw crearErrorAnulacionSimultanea(idVenta);
+  }
+
+  // La anulación repone todo lo vendido: con devoluciones activas, lo ya devuelto entraría dos veces al stock.
+  // Va después de la ventana: si el plazo venció, pedir que anulen las devoluciones no serviría de nada
+  if (lectura.tieneCambiosActivos) {
+    throw crearErrorVentaConCambios(idVenta);
+  }
+
+  // Cada cobro tiene que poder revertirse en SU caja: que haya otra abierta no alcanza. Con varias cerradas se informa
+  // la del cobro de menor id, para que la respuesta sea siempre la misma
+  const cobros = [...lectura.cobros].sort((uno, otro) => uno.idCobroDeudor - otro.idCobroDeudor);
+  const cerrado = cobros.find((cobro) => cobro.estadoCaja !== "ABIERTA");
+  if (cerrado !== undefined) {
+    throw crearErrorCajaDelCobroCerrada(cerrado.idCobroDeudor);
+  }
+
+  // Una venta cobrada con `pagos_venta` revierte una caja al anularse: exige que haya una abierta, cualquiera
+  if (lectura.tienePagos && !lectura.hayCajaAbierta) {
+    throw crearErrorSinCajaParaAnular();
+  }
+
+  const reversiones: ReversionDePago[] = [];
+  const cobrosRevertidos = cobros.map((cobro): CobroRevertido => {
+    const delCobro = repartirReversionCobro(
+      [{ idDetalle: cobro.idDetalle, montoCentavos: importeACentavos(cobro.monto) }],
+      cobro.pagos.map((pago) => ({
+        idPago: pago.idPago,
+        idMedioPago: pago.idMedioPago,
+        montoBaseCentavos: importeACentavos(pago.montoBase),
+        montoFinalCentavos: importeACentavos(pago.montoFinal),
+        // El porcentaje congelado por 100 son los basis points con los que se calculó el monto final
+        ajusteBp: importeACentavos(pago.porcentajeAplicado),
+        baseRevertidaCentavos: importeACentavos(pago.montoBaseRevertido),
+        finalRevertidoCentavos: importeACentavos(pago.montoFinalRevertido),
+      })),
+      // Cuántos renglones activos tenía el cobro: si este es el único, se lleva el resto exacto de cada medio
+      cobro.cantidadRenglonesActivos,
+    );
+    reversiones.push(...delCobro);
+
+    // Solo los medios que devolvieron algo, en el orden en que se guardaron
+    const pagos = delCobro.flatMap((reversion) =>
+      cobro.pagos
+        .filter((pago) => pago.idPago === reversion.idPago)
+        .map((pago) => ({
+          idMedioPago: pago.idMedioPago,
+          nombreMedioPago: pago.nombreMedioPago,
+          montoBaseCentavos: reversion.montoBaseCentavos,
+          montoFinalCentavos: reversion.montoFinalCentavos,
+        })),
+    );
+
+    return {
+      idCobroDeudor: cobro.idCobroDeudor,
+      numeroRecibo: cobro.numeroRecibo,
+      estado: cobro.cantidadRenglonesActivos === 1 ? "ANULADO" : "ACTIVO",
+      montoRevertidoCentavos: delCobro.reduce((suma, reversion) => suma + reversion.montoBaseCentavos, 0),
+      montoFinalRevertidoCentavos: delCobro.reduce((suma, reversion) => suma + reversion.montoFinalCentavos, 0),
+      pagos,
+    };
+  });
+
+  return {
+    idsRenglones: cobros.map((cobro) => cobro.idDetalle),
+    idsCobrosAAnular: cobrosRevertidos.filter((cobro) => cobro.estado === "ANULADO").map((cobro) => cobro.idCobroDeudor),
+    reversiones,
+    cobrosRevertidos,
   };
 }
 
@@ -997,5 +1107,22 @@ function convertirAnulacionPersistida(anulacion: AnulacionPersistida): AnularVen
     estado: "ANULADA",
     estadoAnterior: anulacion.estadoAnterior,
     anulacion: { fechaHora: anulacion.fechaHoraAnulacion.toISOString(), motivo: anulacion.motivo },
+  };
+}
+
+/** Convierte lo revertido de un cobro al formato de la respuesta: importes como texto con 2 decimales. */
+function convertirCobroRevertido(cobro: CobroRevertido): CobroRevertidoRespuesta {
+  return {
+    idCobroDeudor: cobro.idCobroDeudor,
+    numeroRecibo: cobro.numeroRecibo,
+    estado: cobro.estado,
+    montoRevertido: formatearCentavos(cobro.montoRevertidoCentavos),
+    montoFinalRevertido: formatearCentavos(cobro.montoFinalRevertidoCentavos),
+    pagos: cobro.pagos.map((pago) => ({
+      idMedioPago: pago.idMedioPago,
+      nombreMedioPago: pago.nombreMedioPago,
+      montoBase: formatearCentavos(pago.montoBaseCentavos),
+      montoFinal: formatearCentavos(pago.montoFinalCentavos),
+    })),
   };
 }

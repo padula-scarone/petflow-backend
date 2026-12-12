@@ -40,8 +40,9 @@ function construirRespuestaValidacion(mensaje: string, incidencias: ReadonlyArra
 /**
  * Responde un error de negocio con su código HTTP y su mensaje.
  * Solo los errores que traen `codigo` lo suman: el de un deudor inexistente (`DEUDOR_NO_ENCONTRADO`, en el alta)
- * y el de un fiado con cobros (`FIADO_CON_COBROS`, en Liquidar Fiado y en la anulación). Todos los demás mantienen
- * el formato de siempre `{ exito: false, mensaje }`, sin `codigo`.
+ * el de un fiado con cobros (`FIADO_CON_COBROS`, en Liquidar Fiado) y, en la anulación, `PLAZO_VENCIDO`,
+ * `VENTA_CON_CAMBIOS` y `CAJA_DEL_COBRO_CERRADA`. Todos los demás mantienen el formato de siempre
+ * `{ exito: false, mensaje }`, sin `codigo`.
  * @returns `true` si el valor era un error de negocio y ya se respondió; `false` si hay que relanzarlo.
  */
 function responderErrorNegocio(res: Response, errorCapturado: unknown): boolean {
@@ -185,14 +186,16 @@ export async function postLiquidarFiado(req: Request, res: Response): Promise<vo
 }
 
 /**
- * Handler de `POST /api/ventas/:idVenta/anulacion`: anula una venta y repone su stock (baja de venta).
+ * Handler de `POST /api/ventas/:idVenta/anulacion`: anula una venta, repone su stock y revierte la parte de los cobros
+ * de deudor aplicada a ella (baja de venta).
  * Valida el parámetro de ruta y el body (el motivo es obligatorio) y delega en el service. No contiene reglas de negocio.
  * La sesión y el rol los exige `requerirRol` en la ruta, no este handler.
  * Quien anula es el usuario del token (`res.locals.sesion`); un `idUsuario` en el body se ignora.
  * Respuestas, en el orden en que se evalúan: 400 con detalle por campo si `idVenta` o el motivo son inválidos; 404 si la
- * venta no existe; 409 si ya está anulada o tiene cobros de deudor (`codigo` `FIADO_CON_COBROS`); 403 si venció la ventana
- * de tiempo; 409 si tiene devoluciones activas (`codigo` `VENTA_CON_CAMBIOS`) o tuvo cobro y no hay caja abierta.
- * También 409 si cambió de estado durante el proceso. 200 si se anula.
+ * venta no existe; 409 si ya está anulada; 403 si venció la ventana de tiempo (`codigo` `PLAZO_VENCIDO`); 409 si tiene
+ * devoluciones activas (`codigo` `VENTA_CON_CAMBIOS`), si la caja de uno de sus cobros está cerrada (`codigo`
+ * `CAJA_DEL_COBRO_CERRADA`) o si se cobró con `pagos_venta` y no hay caja abierta. También 409 si cambió de estado
+ * durante el proceso o había otra operación en curso. 200 si se anula, con `cobrosRevertidos`.
  */
 export async function postAnularVenta(req: Request, res: Response): Promise<void> {
   // El parámetro de ruta llega como texto: el esquema lo convierte de forma estricta
@@ -217,8 +220,8 @@ export async function postAnularVenta(req: Request, res: Response): Promise<void
     const resultado = await anularVenta({ ...parseoParametros.data, ...parseoCuerpo.data, idUsuario: sesion.idUsuario });
     res.status(200).json(resultado);
   } catch (errorCapturado) {
-    // Igual que en los otros handlers: los errores de negocio se traducen (incluido el 403 de ventana vencida)
-    // y cualquier otro valor sube a Express. El 409 de un fiado con cobros suma `codigo`
+    // Igual que en los otros handlers: los errores de negocio se traducen (incluido el 403 de ventana vencida, con su
+    // `codigo`) y cualquier otro valor sube a Express
     if (responderErrorNegocio(res, errorCapturado)) {
       return;
     }

@@ -629,7 +629,7 @@ export function evaluarAnulacionCobro(
     throw crearErrorPlazoAnulacionCobroVencido(cobro.idCobroDeudor);
   }
 
-  // Los renglones que ya estan anulados (los habra cuando se anule una venta) no se tocan ni cuentan para nada
+  // Los renglones que ya estan anulados (porque se anulo su venta) no se tocan ni cuentan para nada
   const activos = cobro.renglones
     .filter((renglon) => renglon.estado === "ACTIVO")
     .sort((primerRenglon, segundoRenglon) => primerRenglon.idDetalle - segundoRenglon.idDetalle);

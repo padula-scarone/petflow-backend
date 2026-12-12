@@ -1,3 +1,5 @@
+import { CODIGO_CAJA_DEL_COBRO_CERRADA, construirMensajeCajaDelCobroCerrada } from "../../shared/caja-del-cobro.js";
+
 // --- CONSTANTES Y TIPOS ---
 
 /** Valor del campo discriminante que identifica un error de negocio. */
@@ -71,13 +73,20 @@ export function crearErrorVentaYaAnulada(idVenta: number): ErrorNegocio {
   return crearErrorNegocio(`La venta ${idVenta} ya está anulada`, 409);
 }
 
+/** Codigo del 403 de la anulacion (baja) de una venta fuera de la ventana: el mismo texto que usa la de un cobro. */
+export const CODIGO_PLAZO_VENCIDO = "PLAZO_VENCIDO" as const;
+
 /**
  * Crea el error de anular fuera de la ventana permitida.
  * Usa 403 con mensaje propio: la acción ya no está permitida para esta venta (no es un problema de rol).
  * @param limiteMinutos Minutos de la ventana, para que el mensaje no quede desfasado de la constante.
+ * @returns El error, con `codigo` `PLAZO_VENCIDO`.
  */
-export function crearErrorVentanaAnulacionVencida(limiteMinutos: number): ErrorNegocio {
-  return crearErrorNegocio(`No se puede anular: pasaron más de ${limiteMinutos} minutos desde la venta`, 403);
+export function crearErrorVentanaAnulacionVencida(limiteMinutos: number): ErrorNegocioConCodigo {
+  return {
+    ...crearErrorNegocio(`No se puede anular: pasaron más de ${limiteMinutos} minutos desde la venta`, 403),
+    codigo: CODIGO_PLAZO_VENCIDO,
+  };
 }
 
 /**
@@ -97,6 +106,30 @@ export function crearErrorAnulacionSimultanea(idVenta: number): ErrorNegocio {
   return crearErrorNegocio(`La venta ${idVenta} cambió de estado o venció el plazo mientras se procesaba`, 409);
 }
 
+/**
+ * Crea el error de una anulación que no pudo completarse porque otra operación tenía bloqueado lo mismo (la transacción
+ * venció esperando o la base la abortó por un conflicto). No se guardó nada: se puede reintentar. Usa 409 y no 500.
+ * @param idVenta Id de la venta que se quería anular.
+ */
+export function crearErrorAnulacionConOperacionEnCurso(idVenta: number): ErrorNegocio {
+  return crearErrorNegocio(
+    `No se pudo anular la venta ${idVenta} porque había otra operación en curso. No se guardó nada: volvé a intentar`,
+    409,
+  );
+}
+
+/**
+ * Crea el error de anular una venta cuando la caja de uno de los cobros que habría que revertir no está abierta.
+ * Mismo mensaje y `codigo` que la anulación de ese cobro. Usa 409: choca con el estado actual de la caja.
+ * @param idCobroDeudor Id del cobro cuya caja no está abierta.
+ */
+export function crearErrorCajaDelCobroCerrada(idCobroDeudor: number): ErrorNegocioConCodigo {
+  return {
+    ...crearErrorNegocio(construirMensajeCajaDelCobroCerrada(idCobroDeudor), 409),
+    codigo: CODIGO_CAJA_DEL_COBRO_CERRADA,
+  };
+}
+
 // --- ERRORES CON CODIGO LEGIBLE POR MAQUINA ---
 
 /**
@@ -105,16 +138,16 @@ export function crearErrorAnulacionSimultanea(idVenta: number): ErrorNegocio {
  */
 export type ErrorNegocioConCodigo = ErrorNegocio & { codigo: string };
 
-/** Codigo de los 409 de Liquidar Fiado y de la anulacion (baja) sobre un fiado que ya tiene cobros. */
+/** Codigo del 409 de Liquidar Fiado sobre un fiado que ya tiene cobros. */
 export const CODIGO_FIADO_CON_COBROS = "FIADO_CON_COBROS" as const;
 
 /**
  * Crea el error de operar sobre un fiado que ya tiene al menos un cobro registrado (parcial o total).
- * Usa 409 porque el pedido es valido pero choca con el estado actual del fiado: cobrarlo por completo o anularlo
+ * Usa 409 porque el pedido es valido pero choca con el estado actual del fiado: cobrarlo por completo
  * desconoceria lo que ya se cobro y su ingreso en caja. Es independiente del estado de la venta
  * (un fiado completado por cobros tambien los tiene).
  * @param idVenta Id del fiado con cobros.
- * @param accionRechazada Lo que se intento hacer, para que el mensaje sea claro ("cobrar por completo" o "anular").
+ * @param accionRechazada Lo que se intento hacer, para que el mensaje sea claro ("cobrar por completo").
  */
 export function crearErrorFiadoConCobros(idVenta: number, accionRechazada: string): ErrorNegocioConCodigo {
   return {
