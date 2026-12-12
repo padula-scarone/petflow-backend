@@ -562,7 +562,7 @@ model PagoCobroDeudor {
 //  - cobros_deudor_anulacion_check: ACTIVO exige fecha, usuario y motivo de anulacion nulos; ANULADO exige los tres y un motivo no vacio
 //  - detalles_cobro_deudor_anulacion_check: lo mismo, y ademas `origen_anulacion` nulo con ACTIVO y no nulo con ANULADO
 //  - reversiones_pago_cobro_deudor: monto_base >= 0 y monto_final >= 0
-// En este issue nada se anula: todo cobro y renglon esta ACTIVO y la tabla de reversiones esta vacia.
+// Anular un cobro (#83) deja ANULADO el cobro y sus renglones e inserta sus reversiones; nada se borra ni se modifica de los pagos.
 
 /// Estado de un cobro de deudor o de uno de sus renglones. ANULADO es una baja logica: el registro se conserva con su auditoria.
 enum EstadoCobroDeudor {

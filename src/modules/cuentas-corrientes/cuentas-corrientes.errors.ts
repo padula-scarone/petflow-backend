@@ -7,7 +7,8 @@ import type { ErrorNegocio } from "../ventas/ventas.errors.js";
 // --- CODIGO LEGIBLE POR MAQUINA ---
 
 /**
- * Valores posibles de `codigo` en los errores del cobro de fiados de un deudor.
+ * Valores posibles de `codigo` en los errores del cobro de fiados de un deudor y de su anulacion.
+ * La anulacion tambien responde `VENTA_CON_CAMBIOS`, que vive en `ventas.errors.ts` porque lo comparte con la anulacion de ventas.
  * `FIADO_CON_COBROS` (409 de Liquidar Fiado y de la anulacion) vive en `ventas.errors.ts` porque lo producen esos flujos.
  * `DEUDOR_NO_ENCONTRADO` (404) lo produce la fabrica del modulo deudores.
  */
@@ -19,6 +20,10 @@ export const CODIGOS_ERROR_COBRO = [
   "COBRO_SIMULTANEO",
   // Va al final a proposito: `openapi.ts` desestructura este arreglo por posicion, y asi los cinco anteriores no se mueven
   "COBRO_NO_ENCONTRADO",
+  // Los de la anulacion de un cobro, tambien al final por el mismo motivo
+  "COBRO_YA_ANULADO",
+  "PLAZO_VENCIDO",
+  "CAJA_DEL_COBRO_CERRADA",
 ] as const;
 
 /** Codigo con el que el front distingue el motivo de un rechazo del cobro sin leer el texto del mensaje. */
@@ -97,13 +102,50 @@ export function crearErrorCobroNoEncontrado(idCobroDeudor: number): ErrorNegocio
 }
 
 /**
- * Crea el error de un cobro que no pudo completarse porque otra operacion tenia bloqueados los mismos fiados
+ * Crea el error de anular un cobro que ya esta anulado.
+ * Usa 409 porque el pedido es valido pero choca con el estado actual del cobro.
+ * @param idCobroDeudor Id del cobro pedido.
+ */
+export function crearErrorCobroYaAnulado(idCobroDeudor: number): ErrorNegocioCobro {
+  return {
+    ...crearErrorNegocio(`El cobro ${idCobroDeudor} ya está anulado`, 409),
+    codigo: "COBRO_YA_ANULADO",
+  };
+}
+
+/**
+ * Crea el error de anular un cobro cuando ya paso la ventana de 15 minutos desde que se registro.
+ * Usa 403 porque la accion deja de estar permitida, igual que en la anulacion de ventas.
+ * @param idCobroDeudor Id del cobro pedido.
+ */
+export function crearErrorPlazoAnulacionCobroVencido(idCobroDeudor: number): ErrorNegocioCobro {
+  return {
+    ...crearErrorNegocio(`Venció el plazo de 15 minutos para anular el cobro ${idCobroDeudor}`, 403),
+    codigo: "PLAZO_VENCIDO",
+  };
+}
+
+/**
+ * Crea el error de anular un cobro cuya caja ya no esta abierta.
+ * Usa 409 porque el pedido es valido pero choca con el estado actual de la caja de ese cobro.
+ * @param idCobroDeudor Id del cobro pedido.
+ */
+export function crearErrorCajaDelCobroCerrada(idCobroDeudor: number): ErrorNegocioCobro {
+  return {
+    ...crearErrorNegocio(`La caja del cobro ${idCobroDeudor} ya está cerrada: no se puede anular`, 409),
+    codigo: "CAJA_DEL_COBRO_CERRADA",
+  };
+}
+
+/**
+ * Crea el error de un cobro, o de su anulacion, que no pudo completarse porque otra operacion tenia bloqueado lo mismo
  * (la transaccion vencio esperando el bloqueo o la base la abortó por un conflicto). No se guardo nada: se puede reintentar.
+ * El mensaje es neutro a proposito: sirve para registrar y para anular.
  */
 export function crearErrorCobroSimultaneo(): ErrorNegocioCobro {
   return {
     ...crearErrorNegocio(
-      "Otro cobro está procesando estos fiados en este momento: no se registró nada, reintente en unos segundos",
+      "Otra operación está procesando este cobro o sus fiados: no se guardó ningún cambio, reintente en unos segundos",
       409,
     ),
     codigo: "COBRO_SIMULTANEO",

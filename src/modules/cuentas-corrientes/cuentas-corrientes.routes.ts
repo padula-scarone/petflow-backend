@@ -5,12 +5,13 @@ import {
   getConsultarCuentasCorrientes,
   getConsultarEstadoCuenta,
   getConsultarFiadosSaldados,
+  postAnularCobro,
   postRegistrarCobro,
 } from "./cuentas-corrientes.controller.js";
 
 // --- RUTAS ---
 
-/** Router del módulo de cuentas corrientes; se monta en `/api/cuentas-corrientes` desde `server.ts`. Cuatro lecturas y el cobro de fiados. */
+/** Router del módulo de cuentas corrientes; se monta en `/api/cuentas-corrientes` desde `server.ts`. Cuatro lecturas, el cobro de fiados y su anulacion. */
 export const cuentasCorrientesRouter = Router();
 
 // GET /api/cuentas-corrientes: deudores con su saldo, paginado (por defecto solo los que deben). Requiere sesión validada; no exige caja abierta (CUB 1.5)
@@ -20,6 +21,14 @@ cuentasCorrientesRouter.get("/", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GE
 // Va ANTES de `/:idDeudor` a proposito. No chocan (`/:idDeudor` solo coincide con un segmento y esta ruta tiene dos), pero declarar
 // primero la ruta con parte literal evita que un cambio futuro en las rutas con parametro la tape sin que nadie lo note
 cuentasCorrientesRouter.get("/cobros/:idCobroDeudor", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), getConsultarCobro);
+
+// POST /api/cuentas-corrientes/cobros/:idCobroDeudor/anulacion: anular un cobro completo. Requiere sesión validada; exige que la
+// caja DE ESE cobro siga abierta y que no hayan pasado 15 minutos (CUB 1.5 paso 6, RF-VENTAS-13 y 14)
+cuentasCorrientesRouter.post(
+  "/cobros/:idCobroDeudor/anulacion",
+  requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"),
+  postAnularCobro,
+);
 
 // GET /api/cuentas-corrientes/:idDeudor/fiados-saldados: fiados ya saldados de un deudor, paginados. Requiere sesión validada; no exige caja abierta.
 // Misma cautela que `/cobros/:idCobroDeudor`: tiene dos segmentos y `/:idDeudor` uno solo, así que no chocan, pero va ANTES de

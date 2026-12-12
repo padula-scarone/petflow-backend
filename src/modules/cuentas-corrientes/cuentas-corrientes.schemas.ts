@@ -2,6 +2,7 @@ import { z } from "zod";
 import { Decimal } from "../../shared/decimal.js";
 import { ID_DEUDOR_MAXIMO } from "../deudores/deudores.schemas.js";
 import {
+  anularVentaCuerpoSchema,
   CANTIDAD_POR_PAGINA_MAXIMA,
   CANTIDAD_POR_PAGINA_PREDETERMINADA,
   conDecimalesMaximos,
@@ -118,6 +119,21 @@ export const ID_COBRO_DEUDOR_MAXIMO = 2_147_483_647;
 export const consultarCobroSchema = z.object({
   idCobroDeudor: enteroDesdeTexto(1, ID_COBRO_DEUDOR_MAXIMO),
 });
+
+// ===== ANULACION DE UN COBRO =====
+
+/**
+ * Contrato de entrada del parametro de ruta de `POST /api/cuentas-corrientes/cobros/:idCobroDeudor/anulacion`.
+ * Es el mismo del recibo: se reutiliza para que el tope del id no pueda divergir entre las dos rutas del cobro.
+ */
+export const anularCobroParametrosSchema = consultarCobroSchema;
+
+/**
+ * Contrato de entrada del body de la anulacion de un cobro: `motivo` obligatorio, de 1 a 200 caracteres tras recortar.
+ * Es el mismo esquema de la anulacion de ventas (mismas columnas VARCHAR(200)). Las claves desconocidas (por ejemplo
+ * `idUsuario`) se descartan: quien anula sale siempre del token.
+ */
+export const anularCobroCuerpoSchema = anularVentaCuerpoSchema;
 
 // ===== COBRO DE FIADOS DE UN DEUDOR =====
 

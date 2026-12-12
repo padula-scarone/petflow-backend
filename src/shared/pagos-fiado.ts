@@ -136,8 +136,8 @@ function formatearImporte(importe: Decimal): string {
 
 /**
  * Calcula hasta cuando se puede anular un cobro: `minutosLimite` minutos desde la fecha del cobro mientras siga ACTIVO.
- * ATENCION: es la misma regla que aplicara la regla pura `evaluarAnulacionCobro` (se crea en el issue siguiente, el de anular
- * un cobro) y usa la misma constante de 15 minutos, `LIMITE_MINUTOS_ANULACION` de `ventas.service.ts`: quien llama la pasa
+ * ATENCION: es la misma regla que aplica la regla pura `evaluarAnulacionCobro` de cuentas corrientes (la anulacion
+ * de un cobro) y usa la misma constante de 15 minutos, `LIMITE_MINUTOS_ANULACION` de `ventas.service.ts`: quien llama la pasa
  * por parametro para que `shared` no importe de un modulo. Si cambia una de las dos reglas, hay que cambiar la otra
  * (igual que `calcularLimiteModificacionVenta` y `evaluarAnulacion` en ventas, o la de los cambios de mercaderia).
  * @param fechaHoraCobro Instante en que se registro el cobro.
