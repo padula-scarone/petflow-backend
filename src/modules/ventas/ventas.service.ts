@@ -8,6 +8,7 @@ import {
 // Deuda técnica: importación entre módulos (deudores ya importa de ventas); el error debería vivir en `shared`
 import { crearErrorDeudorNoEncontrado } from "../deudores/deudores.errors.js";
 import type { Deudor } from "../deudores/deudores.types.js";
+import { calcularMontoConAjuste } from "../../shared/ajuste-medio-pago.js";
 import { Decimal, redondearAMoneda } from "../../shared/decimal.js";
 import { esVentaFiada } from "../../shared/es-fiado.js";
 import { calcularHoyArgentina, HORAS_DESFASE_ARGENTINA_RESPECTO_UTC } from "../../shared/fecha-argentina.js";
@@ -273,7 +274,7 @@ export function calcularPagosVenta(
       idMedioPago: medio.idMedioPago,
       montoBaseCentavos,
       porcentajeAplicadoBp: medio.ajusteBp,
-      montoFinalCentavos: Math.round((montoBaseCentavos * (10000 + medio.ajusteBp)) / 10000),
+      montoFinalCentavos: calcularMontoConAjuste(montoBaseCentavos, medio.ajusteBp),
     };
   });
 

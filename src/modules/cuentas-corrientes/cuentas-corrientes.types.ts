@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { DatosEnvioVenta } from "../../shared/datos-envio-venta.js";
 import type { Decimal } from "../../shared/decimal.js";
+import type { ReversionDePago } from "../../shared/reparto-reversion-cobro.js";
 import type {
   AnulacionDeRenglon,
   AnulacionDeRenglonLeida,
@@ -12,6 +13,7 @@ import type {
 import type { Deudor } from "../deudores/deudores.types.js";
 import type { MedioPagoVigente, PagoCobroCalculado } from "../ventas/ventas.types.js";
 import type {
+  anularCobroCuerpoSchema,
   consultarCobroSchema,
   consultarCuentasCorrientesSchema,
   consultarEstadoCuentaSchema,
@@ -537,4 +539,129 @@ export type ConsultarCobroResponse = {
   pagos: PagoDeRecibo[];
   /** Suma de los montos finales de los pagos: lo que pago el cliente, con los recargos o descuentos de los medios. */
   totalCobrado: string;
+};
+
+// ===== ANULACION DE UN COBRO: ENTRADA =====
+
+/** Body validado de la anulacion de un cobro. No incluye al usuario: sale del token. */
+export type AnularCobroCuerpo = z.infer<typeof anularCobroCuerpoSchema>;
+
+/** Entrada completa de la anulacion: el cobro de la ruta, el motivo del body y el usuario del token ya verificado. */
+export type AnularCobroInput = ConsultarCobroInput &
+  AnularCobroCuerpo & {
+    /** Usuario de la sesion; nunca se toma del body. Queda como `id_usuario_anulacion`. */
+    idUsuario: number;
+  };
+
+// ===== ANULACION DE UN COBRO: DATOS DE LA BASE =====
+
+/** Un renglon del cobro a anular, con lo necesario de su venta. Trae tambien los que ya estan anulados. */
+export type RenglonAnulableLeido = {
+  /** `detalles_cobro_deudor.id_detalle_cobro_deudor`. */
+  idDetalle: number;
+  idVenta: number;
+  /** Lo que este cobro aplico a esa venta. */
+  monto: Decimal;
+  estado: EstadoCobro;
+  estadoVenta: EstadoVentaLeida;
+  subtotalBruto: Decimal;
+  descuentoManual: Decimal;
+  /** Suma de los renglones ACTIVOS de esa venta, de cualquier cobro (incluido este si sigue activo). */
+  yaPagado: Decimal;
+};
+
+/** Un medio de pago del cobro a anular, con lo que ya se le revirtio. */
+export type PagoAnulableLeido = {
+  /** `pagos_cobro_deudor.id_pago_cobro_deudor`. */
+  idPago: number;
+  idMedioPago: number;
+  montoBase: Decimal;
+  /** Recargo (positivo) o descuento (negativo) congelado al registrar el cobro. */
+  porcentajeAplicado: Decimal;
+  montoFinal: Decimal;
+  montoBaseRevertido: Decimal;
+  montoFinalRevertido: Decimal;
+};
+
+/** El cobro a anular, leido dentro de la transaccion con sus ventas y el cobro ya bloqueados. */
+export type CobroAnulable = {
+  idCobroDeudor: number;
+  idDeudor: number;
+  numeroRecibo: string | null;
+  fechaHora: Date;
+  estado: EstadoCobro;
+  /** Estado de la caja de ESTE cobro (no de la caja abierta del momento). */
+  estadoCaja: "ABIERTA" | "CERRADA";
+  renglones: RenglonAnulableLeido[];
+  pagos: PagoAnulableLeido[];
+  /** Ids de las ventas del cobro que tienen devoluciones activas. */
+  idsVentasConCambios: number[];
+};
+
+/** Lo que lee el repository para decidir la anulacion: el usuario y el cobro, o `null` si no existen. */
+export type LecturaAnulacionCobro = {
+  usuario: { nombre: string; estado: "ACTIVO" | "INACTIVO" } | null;
+  cobro: CobroAnulable | null;
+};
+
+// ===== ANULACION DE UN COBRO: RESULTADO DE LAS REGLAS =====
+
+/** Lo que recupera una venta al anular el cobro, con su falta antes y despues. */
+export type FiadoRevertido = {
+  idVenta: number;
+  /** Lo que este cobro le habia aplicado y vuelve a deberse. */
+  montoRevertido: Decimal;
+  faltaAntes: Decimal;
+  faltaDespues: Decimal;
+};
+
+/** Lo que `evaluarAnulacionCobro` decide: todo lo que hay que escribir y lo que se responde. */
+export type DecisionAnulacionCobro = {
+  idCobroDeudor: number;
+  idDeudor: number;
+  numeroRecibo: string | null;
+  /** Instante unico de la anulacion: el mismo con el que se evaluo la ventana y el de la auditoria. */
+  fechaHora: Date;
+  motivo: string;
+  usuario: UsuarioDeAnulacion;
+  /** Renglones ACTIVOS del cobro: los que pasan a ANULADO. */
+  idsRenglones: number[];
+  /** Ventas `COMPLETADA` que vuelven a `PENDIENTE_PAGO`. */
+  idsVentasAReabrir: number[];
+  /** Filas a insertar en `reversiones_pago_cobro_deudor`. */
+  reversiones: ReversionDePago[];
+  /** Un elemento por renglon anulado, en el orden en que se guardaron. */
+  fiados: FiadoRevertido[];
+};
+
+/** Lo que devuelve el repository tras anular: lo decidido y los fiados pendientes que le quedan al deudor, releidos. */
+export type CobroAnuladoPersistido = {
+  decision: DecisionAnulacionCobro;
+  fiadosPendientesDespues: FiadoLeido[];
+};
+
+// ===== ANULACION DE UN COBRO: RESPUESTA HTTP =====
+
+/** Respuesta exitosa (200) de `POST /api/cuentas-corrientes/cobros/:idCobroDeudor/anulacion`. Importes como texto con 2 decimales. */
+export type AnularCobroResponse = {
+  exito: true;
+  mensaje: string;
+  /** Instante del servidor al responder, en ISO 8601. */
+  fechaHoraServidor: string;
+  cobro: {
+    idCobroDeudor: number;
+    numeroRecibo: string | null;
+    estado: "ANULADO";
+    anulacion: AnulacionDeCobro;
+  };
+  /** Las ventas que recuperaron saldo. Todas quedan pendientes de pago. */
+  fiados: Array<{
+    idVenta: number;
+    montoRevertido: string;
+    faltaAntes: string;
+    faltaDespues: string;
+    estado: "PENDIENTE_PAGO";
+  }>;
+  /** Lo que el deudor debe despues de anular, con la misma formula que su estado de cuenta. */
+  saldoDeudorDespues: string;
 };

@@ -1,8 +1,10 @@
 import { Decimal, redondearAMoneda } from "../../shared/decimal.js";
+import { repartirReversionCobro } from "../../shared/reparto-reversion-cobro.js";
 import { calcularDomingoDeLaSemana, calcularHoyArgentina } from "../../shared/fecha-argentina.js";
 import { calcularImporteAdeudado } from "../../shared/importe-adeudado.js";
 import { armarPagosFiado, calcularLimiteAnulacionCobro, construirPagoFiado } from "../../shared/pagos-fiado.js";
 import { crearErrorDeudorNoEncontrado } from "../deudores/deudores.errors.js";
+import { crearErrorNegocio, crearErrorVentaConCambios } from "../ventas/ventas.errors.js";
 import {
   adjuntarMontoRecibidoYVuelto,
   calcularDesplazamiento,
@@ -13,12 +15,16 @@ import {
   LIMITE_MINUTOS_ANULACION,
 } from "../ventas/ventas.service.js";
 import {
+  crearErrorCajaDelCobroCerrada,
   crearErrorCobroNoEncontrado,
+  crearErrorCobroYaAnulado,
   crearErrorFiadoNoEncontrado,
   crearErrorFiadoNoPendiente,
   crearErrorMontoExcedeFalta,
+  crearErrorPlazoAnulacionCobroVencido,
 } from "./cuentas-corrientes.errors.js";
 import {
+  anularCobroAtomico,
   buscarCobroPorId,
   buscarEstadoCuentaDeudor,
   buscarFiadosSaldadosDeudor,
@@ -27,6 +33,9 @@ import {
 } from "./cuentas-corrientes.repository.js";
 import { SENTIDO_ORDEN_PREDETERMINADO } from "./cuentas-corrientes.schemas.js";
 import type {
+  AnularCobroInput,
+  AnularCobroResponse,
+  CobroAnuladoPersistido,
   CobroCalculado,
   CobroLeido,
   CobroRegistrado,
@@ -38,6 +47,7 @@ import type {
   ConsultarFiadosSaldadosInput,
   ConsultarFiadosSaldadosResponse,
   CuentaCorrienteListada,
+  DecisionAnulacionCobro,
   EstadoCuentaLeido,
   EstadoCuentaResponse,
   FilaCuentaCorriente,
@@ -46,9 +56,11 @@ import type {
   FiadoDeEstadoCuenta,
   FiadoDeRecibo,
   FiadoLeido,
+  FiadoRevertido,
   FiadoSaldado,
   FiltroCuentasCorrientes,
   FiltroProximoPago,
+  LecturaAnulacionCobro,
   LecturaCobro,
   OrdenCuentasCorrientes,
   PaginaFiadosSaldadosLeida,
@@ -170,10 +182,12 @@ export async function consultarCuentasCorrientes(
 
 /**
  * Calcula lo que debe un fiado: importe adeudado, ya pagado y lo que falta, con decimal exacto.
- * @param fiado Fiado pendiente leído de la base.
+ * @param fiado Lo que hace falta de un fiado leído de la base: subtotal bruto, descuento manual y lo cobrado.
  * @returns Los tres importes como `Decimal` (sin formatear); el llamador suma los `falta` para el saldo.
  */
-export function calcularImportesFiado(fiado: FiadoLeido): { importeAdeudado: Decimal; yaPagado: Decimal; falta: Decimal } {
+export function calcularImportesFiado(
+  fiado: Pick<FiadoLeido, "subtotalBruto" | "descuentoManual" | "montosCobrados">,
+): { importeAdeudado: Decimal; yaPagado: Decimal; falta: Decimal } {
   // Misma regla que usa el cobro de un fiado (función compartida): subtotal bruto menos descuento manual
   const importeAdeudado = calcularImporteAdeudado(fiado.subtotalBruto, fiado.descuentoManual);
   // Sin cobros la suma es 0 (todavía no hay pagos parciales registrados)
@@ -563,4 +577,179 @@ export function armarReciboCobro(idCobroDeudor: number, cobro: CobroLeido | null
     ),
     totalCobrado: formatearImporte(totalCobrado),
   };
+}
+
+// ===== ANULACION DE UN COBRO: REGLA PURA =====
+
+/** Convierte un importe exacto a centavos enteros (un importe con 2 decimales por 100 es un entero exacto). */
+function aCentavos(importe: Decimal): number {
+  return importe.times(100).toNumber();
+}
+
+/**
+ * Decide si un cobro se puede anular y, si se puede, todo lo que hay que escribir. Pura: no accede a la base ni al reloj.
+ * El cobro se anula entero (sus renglones activos): ninguna venta se anula, cada una recupera lo que ese cobro le pago.
+ *
+ * Orden de comprobaciones (parte del contrato): usuario inexistente 404 o inactivo 400 (tambien si el cobro no existe);
+ * cobro inexistente 404; ya anulado 409; pasaron los 15 minutos 403 (el instante limite exacto todavia se puede);
+ * devoluciones activas en una venta que volveria a quedar pendiente 409; caja de ESE cobro no abierta 409
+ * (que haya otra caja abierta no alcanza).
+ *
+ * ATENCION: la ventana es la misma regla que informa `calcularLimiteAnulacionCobro` (`shared/pagos-fiado.ts`): si cambia
+ * una de las dos, hay que cambiar la otra.
+ * @param input Cobro de la ruta, motivo del body y usuario del token.
+ * @param lectura Usuario y cobro leidos dentro de la transaccion, con las ventas y el cobro ya bloqueados.
+ * @param ahora Instante del servidor: con el se evalua la ventana y queda como fecha de la anulacion.
+ * @returns Renglones a anular, ventas a reabrir, reversiones por medio y los fiados con su falta antes y despues.
+ * @throws {ErrorNegocio} Las del orden anterior, como objeto puro.
+ * @throws {Error} Si los datos leidos se contradicen (un renglon activo de una venta anulada o montos que no alcanzan).
+ */
+export function evaluarAnulacionCobro(
+  input: AnularCobroInput,
+  lectura: LecturaAnulacionCobro,
+  ahora: Date,
+): DecisionAnulacionCobro {
+  const { usuario, cobro } = lectura;
+  if (usuario === null) {
+    throw crearErrorNegocio(`El usuario ${input.idUsuario} no existe`, 404);
+  }
+  if (usuario.estado !== "ACTIVO") {
+    throw crearErrorNegocio(`El usuario ${input.idUsuario} está inactivo`, 400);
+  }
+  if (cobro === null) {
+    throw crearErrorCobroNoEncontrado(input.idCobroDeudor);
+  }
+  if (cobro.estado === "ANULADO") {
+    throw crearErrorCobroYaAnulado(cobro.idCobroDeudor);
+  }
+
+  // Se pasa "ACTIVO" porque el anulado ya se descarto arriba: con ese estado la funcion siempre devuelve un instante
+  const limite = calcularLimiteAnulacionCobro(cobro.fechaHora, "ACTIVO", LIMITE_MINUTOS_ANULACION);
+  if (limite === null || ahora.getTime() > limite.getTime()) {
+    throw crearErrorPlazoAnulacionCobroVencido(cobro.idCobroDeudor);
+  }
+
+  // Los renglones que ya estan anulados (los habra cuando se anule una venta) no se tocan ni cuentan para nada
+  const activos = cobro.renglones
+    .filter((renglon) => renglon.estado === "ACTIVO")
+    .sort((primerRenglon, segundoRenglon) => primerRenglon.idDetalle - segundoRenglon.idDetalle);
+
+  // Solo importan las devoluciones de las ventas que volverian a quedar pendientes: las que este cobro habia saldado
+  const aReabrir = activos.filter((renglon) => renglon.estadoVenta === "COMPLETADA");
+  const conCambios = aReabrir.map((renglon) => renglon.idVenta).filter((idVenta) => cobro.idsVentasConCambios.includes(idVenta));
+  if (conCambios.length > 0) {
+    throw crearErrorVentaConCambios(Math.min(...conCambios));
+  }
+
+  if (cobro.estadoCaja !== "ABIERTA") {
+    throw crearErrorCajaDelCobroCerrada(cobro.idCobroDeudor);
+  }
+
+  // Defensa: anular una venta anula sus renglones, asi que un renglon activo de una venta anulada es un dato roto
+  const roto = activos.find((renglon) => renglon.estadoVenta === "ANULADA");
+  if (roto !== undefined) {
+    throw new Error(`El renglon activo ${roto.idDetalle} pertenece a la venta anulada ${roto.idVenta}`);
+  }
+
+  const reversiones = repartirReversionCobro(
+    activos.map((renglon) => ({ idDetalle: renglon.idDetalle, montoCentavos: aCentavos(renglon.monto) })),
+    cobro.pagos.map((pago) => ({
+      idPago: pago.idPago,
+      idMedioPago: pago.idMedioPago,
+      montoBaseCentavos: aCentavos(pago.montoBase),
+      montoFinalCentavos: aCentavos(pago.montoFinal),
+      // El porcentaje congelado por 100 son los basis points con los que se calculo el monto final
+      ajusteBp: aCentavos(pago.porcentajeAplicado),
+      baseRevertidaCentavos: aCentavos(pago.montoBaseRevertido),
+      finalRevertidoCentavos: aCentavos(pago.montoFinalRevertido),
+    })),
+    // Se anulan todos los activos, asi que el ultimo se lleva el resto exacto de cada medio
+    activos.length,
+  );
+
+  const fiados = activos.map((renglon): FiadoRevertido => {
+    // La misma formula del estado de cuenta: `yaPagado` ya trae la suma de los renglones activos de la venta
+    const { falta } = calcularImportesFiado({
+      subtotalBruto: renglon.subtotalBruto,
+      descuentoManual: renglon.descuentoManual,
+      montosCobrados: [renglon.yaPagado],
+    });
+    return {
+      idVenta: renglon.idVenta,
+      montoRevertido: renglon.monto,
+      faltaAntes: falta,
+      faltaDespues: falta.plus(renglon.monto),
+    };
+  });
+
+  return {
+    idCobroDeudor: cobro.idCobroDeudor,
+    idDeudor: cobro.idDeudor,
+    numeroRecibo: cobro.numeroRecibo,
+    fechaHora: ahora,
+    motivo: input.motivo,
+    usuario: { idUsuario: input.idUsuario, nombre: usuario.nombre },
+    idsRenglones: activos.map((renglon) => renglon.idDetalle),
+    idsVentasAReabrir: aReabrir.map((renglon) => renglon.idVenta),
+    reversiones,
+    fiados,
+  };
+}
+
+// ===== ANULACION DE UN COBRO: RESPUESTA =====
+
+/**
+ * Arma la respuesta de la anulacion a partir de lo decidido y lo releido. Pura: no accede a la base ni al reloj.
+ * `saldoDeudorDespues` suma los `falta` de los fiados pendientes releidos tras escribir, con la formula del estado de cuenta.
+ * @param persistido Decision guardada y fiados pendientes que le quedan al deudor.
+ * @param ahora Instante del servidor al responder (`fechaHoraServidor`).
+ * @returns El cuerpo del 200, con los importes como texto con 2 decimales.
+ */
+export function armarRespuestaAnulacionCobro(persistido: CobroAnuladoPersistido, ahora: Date): AnularCobroResponse {
+  const { decision, fiadosPendientesDespues } = persistido;
+
+  const saldoDeudorDespues = fiadosPendientesDespues.reduce(
+    (suma, fiado) => suma.plus(calcularImportesFiado(fiado).falta),
+    new Decimal(0),
+  );
+
+  return {
+    exito: true,
+    mensaje: "Cobro anulado",
+    fechaHoraServidor: ahora.toISOString(),
+    cobro: {
+      idCobroDeudor: decision.idCobroDeudor,
+      numeroRecibo: decision.numeroRecibo,
+      estado: "ANULADO",
+      anulacion: {
+        fechaHora: decision.fechaHora.toISOString(),
+        motivo: decision.motivo,
+        usuario: decision.usuario,
+      },
+    },
+    fiados: decision.fiados.map((fiado) => ({
+      idVenta: fiado.idVenta,
+      montoRevertido: formatearImporte(fiado.montoRevertido),
+      faltaAntes: formatearImporte(fiado.faltaAntes),
+      faltaDespues: formatearImporte(fiado.faltaDespues),
+      // Todas vuelven a deber algo: la que estaba completada se reabre y la que estaba pendiente lo sigue
+      estado: "PENDIENTE_PAGO",
+    })),
+    saldoDeudorDespues: formatearImporte(saldoDeudorDespues),
+  };
+}
+
+// ===== ANULACION DE UN COBRO: ORQUESTACION =====
+
+/**
+ * Anula un cobro completo: las reglas puras deciden y el repository persiste en una unica transaccion.
+ * El reloj se toma dentro de la transaccion, ya con los bloqueos tomados: es un unico instante para evaluar la ventana de
+ * 15 minutos y para la auditoria, y la espera de un bloqueo no lo atrasa.
+ * @param entrada Parametro de ruta, motivo del body y usuario del token.
+ * @returns Respuesta lista para enviar al frontend.
+ * @throws {ErrorNegocio} Si alguna regla no se cumple o hay otra operacion en curso (nada queda escrito).
+ */
+export async function anularCobro(entrada: AnularCobroInput): Promise<AnularCobroResponse> {
+  const persistido = await anularCobroAtomico(entrada, (lectura) => evaluarAnulacionCobro(entrada, lectura, new Date()));
+  return armarRespuestaAnulacionCobro(persistido, new Date());
 }
