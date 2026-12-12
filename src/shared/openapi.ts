@@ -16,6 +16,7 @@ import {
 } from "../modules/cambios-mercaderia/cambios-mercaderia.schemas.js";
 import { CODIGOS_ERROR_COBRO } from "../modules/cuentas-corrientes/cuentas-corrientes.errors.js";
 import {
+  anularCobroCuerpoSchema,
   consultarCobroSchema,
   consultarCuentasCorrientesSchema,
   consultarEstadoCuentaSchema,
@@ -2812,6 +2813,9 @@ const [
   CODIGO_SIN_CAJA_ABIERTA,
   CODIGO_COBRO_SIMULTANEO,
   CODIGO_COBRO_NO_ENCONTRADO,
+  CODIGO_COBRO_YA_ANULADO,
+  CODIGO_PLAZO_VENCIDO,
+  CODIGO_CAJA_DEL_COBRO_CERRADA,
 ] = CODIGOS_ERROR_COBRO;
 
 /** 404 del cobro: el deudor no existe, o un `idVenta` no existe o no es un fiado de ese deudor. */
@@ -2822,16 +2826,17 @@ const fiadoODeudorInexistente = {
   ],
 };
 
+/** Mensaje de `COBRO_SIMULTANEO`: el mismo al registrar y al anular un cobro. */
+const MENSAJE_COBRO_SIMULTANEO =
+  "Otra operación está procesando este cobro o sus fiados: no se guardó ningún cambio, reintente en unos segundos";
+
 /** 409 del cobro: cada código es un motivo distinto del rechazo. */
 const conflictoCobro = {
   oneOf: [
     crearEsquemaErrorConCodigo(CODIGO_FIADO_NO_PENDIENTE, "El fiado 12 ya no está pendiente de pago"),
     crearEsquemaErrorConCodigo(CODIGO_MONTO_EXCEDE_FALTA, "El monto 900.00 supera lo que falta pagar (500.00) del fiado 12"),
     crearEsquemaErrorConCodigo(CODIGO_SIN_CAJA_ABIERTA, "No hay una caja abierta para registrar el cobro"),
-    crearEsquemaErrorConCodigo(
-      CODIGO_COBRO_SIMULTANEO,
-      "Otro cobro está procesando estos fiados en este momento: no se registró nada, reintente en unos segundos",
-    ),
+    crearEsquemaErrorConCodigo(CODIGO_COBRO_SIMULTANEO, MENSAJE_COBRO_SIMULTANEO),
   ],
 };
 
@@ -2961,6 +2966,111 @@ const errorValidacionConsultaCobro = {
 
 /** 404 del recibo: el cobro no existe. El mensaje lleva solo el id. */
 const cobroInexistente = crearEsquemaErrorConCodigo(CODIGO_COBRO_NO_ENCONTRADO, "El cobro 999 no existe");
+
+// --- ANULACIÓN DE UN COBRO ---
+
+/** Respuesta exitosa (200) de `POST /api/cuentas-corrientes/cobros/{idCobroDeudor}/anulacion` (ver `AnularCobroResponse`). */
+const cobroAnulado = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    mensaje: { type: "string", example: "Cobro anulado" },
+    fechaHoraServidor: { type: "string", format: "date-time", description: "Instante del servidor al responder" },
+    cobro: {
+      type: "object",
+      properties: {
+        idCobroDeudor: { type: "integer", example: 9 },
+        numeroRecibo: { type: "string", nullable: true, example: "REC-00000009" },
+        estado: { type: "string", enum: ["ANULADO"] },
+        anulacion: {
+          type: "object",
+          properties: {
+            fechaHora: { type: "string", format: "date-time" },
+            motivo: { type: "string", example: "Se cargó un importe equivocado" },
+            usuario: {
+              type: "object",
+              properties: { idUsuario: { type: "integer", example: 2 }, nombre: { type: "string", example: "Vera" } },
+              required: ["idUsuario", "nombre"],
+            },
+          },
+          required: ["fechaHora", "motivo", "usuario"],
+        },
+      },
+      required: ["idCobroDeudor", "numeroRecibo", "estado", "anulacion"],
+    },
+    fiados: {
+      type: "array",
+      description: "Lo que recuperó cada venta que este cobro había pagado, en el orden en que se cargaron",
+      items: {
+        type: "object",
+        properties: {
+          idVenta: { type: "integer", example: 30 },
+          montoRevertido: { type: "string", example: "199.91" },
+          faltaAntes: { type: "string", example: "0.00" },
+          faltaDespues: { type: "string", example: "199.91" },
+          estado: { type: "string", enum: ["PENDIENTE_PAGO"] },
+        },
+        required: ["idVenta", "montoRevertido", "faltaAntes", "faltaDespues", "estado"],
+      },
+    },
+    saldoDeudorDespues: { type: "string", example: "699.91", description: "Lo que el deudor debe después de anular" },
+  },
+  required: ["exito", "mensaje", "fechaHoraServidor", "cobro", "fiados", "saldoDeudorDespues"],
+};
+
+/** Ejemplo completo del 200 de la anulación: un fiado que seguía pendiente y otro que el cobro había saldado. */
+const ejemploCobroAnulado = {
+  exito: true,
+  mensaje: "Cobro anulado",
+  fechaHoraServidor: "2026-12-12T15:04:03.120Z",
+  cobro: {
+    idCobroDeudor: 9,
+    numeroRecibo: "REC-00000009",
+    estado: "ANULADO",
+    anulacion: {
+      fechaHora: "2026-12-12T15:04:02.480Z",
+      motivo: "Se cargó un importe equivocado",
+      usuario: { idUsuario: 2, nombre: "Vera" },
+    },
+  },
+  fiados: [
+    { idVenta: 31, montoRevertido: "100.09", faltaAntes: "399.91", faltaDespues: "500.00", estado: "PENDIENTE_PAGO" },
+    { idVenta: 30, montoRevertido: "199.91", faltaAntes: "0.00", faltaDespues: "199.91", estado: "PENDIENTE_PAGO" },
+  ],
+  saldoDeudorDespues: "699.91",
+};
+
+/** Error de validación (400) del motivo de la anulación de un cobro. No lleva `codigo`, como el resto del módulo. */
+const errorValidacionAnulacionCobro = {
+  ...errorValidacion,
+  properties: {
+    ...errorValidacion.properties,
+    mensaje: { type: "string", example: "Datos de anulación inválidos" },
+    errores: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          campo: { type: "string", example: "motivo" },
+          mensaje: { type: "string", example: "El motivo de la anulación no puede estar vacío" },
+        },
+      },
+    },
+  },
+};
+
+/** 403 de la anulación de un cobro por plazo vencido. */
+const plazoVencidoCobro = crearEsquemaErrorConCodigo(CODIGO_PLAZO_VENCIDO, "Venció el plazo de 15 minutos para anular el cobro 9");
+
+/** 409 de la anulación de un cobro: cada código es un motivo distinto del rechazo. */
+const conflictoAnulacionCobro = {
+  oneOf: [
+    crearEsquemaErrorConCodigo(CODIGO_COBRO_YA_ANULADO, "El cobro 9 ya está anulado"),
+    ventaConCambios,
+    crearEsquemaErrorConCodigo(CODIGO_CAJA_DEL_COBRO_CERRADA, "La caja del cobro 9 ya está cerrada: no se puede anular"),
+    crearEsquemaErrorConCodigo(CODIGO_COBRO_SIMULTANEO, MENSAJE_COBRO_SIMULTANEO),
+  ],
+};
 
 /**
  * Respuesta exitosa (200) de `GET /api/cuentas-corrientes/cobros/{idCobroDeudor}` (ver `ConsultarCobroResponse`).
@@ -4704,6 +4814,91 @@ export const openapiDocument = {
         },
       },
     },
+    "/api/cuentas-corrientes/cobros/{idCobroDeudor}/anulacion": {
+      post: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Anular un cobro de fiados",
+        description:
+          "Anula un cobro COMPLETO, con todos los fiados que pagó, y guarda fecha, usuario y motivo. Es una baja lógica: nada se borra " +
+          "y los pagos originales no cambian; lo revertido de cada medio se guarda aparte y se ve en el recibo. " +
+          "Ninguna venta se anula: cada una recupera lo que este cobro le había pagado, y la que había quedado `COMPLETADA` vuelve a " +
+          "`PENDIENTE_PAGO` sin fecha de pago. " +
+          "Se puede hasta 15 minutos después de registrar el cobro (`fechaHoraLimiteAnulacion` del recibo; el instante límite todavía vale), " +
+          "con la caja DE ESE cobro abierta y sin devoluciones activas en las ventas que volverían a quedar pendientes. " +
+          "Las reglas se evalúan en este orden: 400, 404, ya anulado, plazo, devoluciones y caja. " +
+          "**Todo o nada:** ante cualquier error no se guarda nada. **Concurrencia:** si otra operación tiene bloqueado el cobro o sus " +
+          "ventas responde 409 `COBRO_SIMULTANEO` (reintentar). El usuario sale del token; un `idUsuario` en el body se ignora. " +
+          "Pueden usarlo los tres roles (VENDEDOR, GESTOR_COMERCIAL y GERENTE).",
+        parameters: [parametroIdCobroDeudor],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              // `io: "input"` describe lo que el cliente envía, no el resultado ya transformado
+              schema: z.toJSONSchema(anularCobroCuerpoSchema, { io: "input", target: "draft-7" }),
+              example: { motivo: "Se cargó un importe equivocado" },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Cobro anulado, con lo que recuperó cada fiado y el saldo del deudor",
+            content: { "application/json": { schema: cobroAnulado, example: ejemploCobroAnulado } },
+          },
+          "400": {
+            description:
+              "`idCobroDeudor` inválido, o `motivo` ausente, vacío, solo espacios, que no es texto o de más de 200 caracteres " +
+              "(sin `codigo`). También, con solo `mensaje`, si el usuario de la sesión está inactivo",
+            content: { "application/json": { schema: errorValidacionAnulacionCobro } },
+          },
+          "401": respuestasProteccion["401"],
+          "403": {
+            description:
+              "`PLAZO_VENCIDO`: pasaron más de 15 minutos desde que se registró el cobro. También responde 403, con otro mensaje " +
+              "y sin `codigo`, si el rol del usuario no está permitido",
+            content: { "application/json": { schema: plazoVencidoCobro } },
+          },
+          "404": {
+            description: "El cobro no existe (`COBRO_NO_ENCONTRADO`). También, con solo `mensaje`, si el usuario de la sesión no existe",
+            content: { "application/json": { schema: cobroInexistente } },
+          },
+          "409": {
+            description:
+              "El cobro ya está anulado (`COBRO_YA_ANULADO`), una venta que volvería a deberse tiene devoluciones activas (`VENTA_CON_CAMBIOS`), " +
+              "la caja del cobro ya está cerrada (`CAJA_DEL_COBRO_CERRADA`) u otra operación está procesando el cobro o sus fiados " +
+              "(`COBRO_SIMULTANEO`, reintentar). No se guarda nada",
+            content: {
+              "application/json": {
+                schema: conflictoAnulacionCobro,
+                examples: {
+                  "Ya anulado": {
+                    value: { exito: false, mensaje: "El cobro 9 ya está anulado", codigo: "COBRO_YA_ANULADO" },
+                  },
+                  "Devoluciones activas": {
+                    value: {
+                      exito: false,
+                      mensaje: "La venta 30 tiene devoluciones activas: anule primero las devoluciones y vuelva a intentar",
+                      codigo: "VENTA_CON_CAMBIOS",
+                    },
+                  },
+                  "Caja cerrada": {
+                    value: {
+                      exito: false,
+                      mensaje: "La caja del cobro 9 ya está cerrada: no se puede anular",
+                      codigo: "CAJA_DEL_COBRO_CERRADA",
+                    },
+                  },
+                  "Operación simultánea": {
+                    value: { exito: false, mensaje: MENSAJE_COBRO_SIMULTANEO, codigo: "COBRO_SIMULTANEO" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
     "/api/cuentas-corrientes/{idDeudor}/fiados-saldados": {
       get: {
         tags: ["Ventas"],
@@ -4791,8 +4986,10 @@ export const openapiDocument = {
           "**Concurrencia:** los fiados se bloquean ordenados por id antes de calcular, así que dos cobros simultáneos sobre el mismo fiado no pueden pagar de más: " +
           "el segundo calcula con lo que falta ya actualizado y responde 409 (`MONTO_EXCEDE_FALTA` o `FIADO_NO_PENDIENTE`); " +
           "si la espera del bloqueo vence responde 409 `COBRO_SIMULTANEO` (reintentar). " +
-          "Un fiado con al menos un cobro ya no se puede liquidar por completo ni anular (409 `FIADO_CON_COBROS`). " +
-          "Los cobros no se pueden anular en esta versión. Requiere sesión y caja abierta; pueden usarlo los tres roles (VENDEDOR, GESTOR_COMERCIAL y GERENTE).",
+          "Un fiado con al menos un cobro `ACTIVO` no se puede liquidar por completo (409 `FIADO_CON_COBROS`), y con al menos un cobro, " +
+          "aunque esté anulado, todavía no se puede anular la venta (mismo código). " +
+          "Un cobro se anula con `POST /api/cuentas-corrientes/cobros/{idCobroDeudor}/anulacion`. " +
+          "Requiere sesión y caja abierta; pueden usarlo los tres roles (VENDEDOR, GESTOR_COMERCIAL y GERENTE).",
         parameters: [parametroIdDeudorCobro],
         requestBody: {
           required: true,
@@ -4902,11 +5099,7 @@ export const openapiDocument = {
                     value: { exito: false, mensaje: "No hay una caja abierta para registrar el cobro", codigo: "SIN_CAJA_ABIERTA" },
                   },
                   "Cobro simultáneo": {
-                    value: {
-                      exito: false,
-                      mensaje: "Otro cobro está procesando estos fiados en este momento: no se registró nada, reintente en unos segundos",
-                      codigo: "COBRO_SIMULTANEO",
-                    },
+                    value: { exito: false, mensaje: MENSAJE_COBRO_SIMULTANEO, codigo: "COBRO_SIMULTANEO" },
                   },
                 },
               },
