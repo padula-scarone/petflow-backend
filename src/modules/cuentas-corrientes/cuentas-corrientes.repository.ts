@@ -32,6 +32,8 @@ import type {
 /**
  * Columnas de un fiado que se leen para calcular lo que falta pagar: las comparten el estado de cuenta y el cobro,
  * para que ambos lean (y por lo tanto calculen) exactamente lo mismo. Los cobros ya aplicados van en el mismo `select`.
+ * Solo trae los renglones ACTIVO: un renglon anulado ya no cuenta como pagado, asi que `yaPagado`, la falta y el saldo
+ * salen de lo vigente sin que cada calculo tenga que acordarse de filtrar.
  */
 const SELECCION_FIADO = {
   idVenta: true,
@@ -40,7 +42,7 @@ const SELECCION_FIADO = {
   fechaEstimadaPago: true,
   subtotalBruto: true,
   descuentoManual: true,
-  detallesCobroDeudor: { select: { monto: true } },
+  detallesCobroDeudor: { where: { estado: "ACTIVO" }, select: { monto: true } },
 } satisfies Prisma.VentaSelect;
 
 /** Fila de venta leida con `SELECCION_FIADO`. */
@@ -57,6 +59,7 @@ const SELECCION_FIADO_CON_PAGOS = {
   ...SELECCION_FIADO,
   ...SELECCION_DATOS_ENVIO_VENTA,
   detallesCobroDeudor: {
+    where: { estado: "ACTIVO" },
     orderBy: [{ cobro: { fechaHora: "asc" } }, { idCobroDeudor: "asc" }],
     select: {
       idCobroDeudor: true,
@@ -140,7 +143,9 @@ function escaparComodinesLike(texto: string): string {
  * (`shared/importe-adeudado.ts`), que usa el estado de cuenta. Si cambia una, hay que cambiar la otra.
  * La resta se hace por fiado (y no sobre sumas) para que un fiado con varios cobros no cuente dos veces su importe.
  *
- * Solo cuentan los fiados: ventas `PENDIENTE_PAGO` con deudor. `yaPagado` es la suma de `detalles_cobro_deudor.monto`.
+ * Solo cuentan los fiados: ventas `PENDIENTE_PAGO` con deudor. `yaPagado` es la suma de `detalles_cobro_deudor.monto` de los
+ * renglones ACTIVO. Ese filtro va en el `ON` del `LEFT JOIN` y NO en el `WHERE`: en el `WHERE` descartaria las filas de los
+ * fiados que no tienen ningun renglon activo (NULL no cumple `estado = 'ACTIVO'`) y esos fiados desaparecerian del saldo.
  * Las dos fechas del listado salen de los mismos fiados pendientes: `fiado_desde` es la `fecha_hora` más antigua y
  * `proxima_fecha_estimada_pago` la `fecha_estimada_pago` más temprana (incluye las ya vencidas). `MIN` ignora los nulos,
  * así que valen `NULL` si el deudor no tiene fiados pendientes o si ninguno tiene fecha estimada.
@@ -153,7 +158,7 @@ const SQL_SALDOS_POR_DEUDOR = Prisma.sql`
            v.fecha_estimada_pago,
            (v.subtotal_bruto - v.descuento_manual) - COALESCE(SUM(d.monto), 0) AS falta
     FROM ventas v
-    LEFT JOIN detalles_cobro_deudor d ON d.id_venta = v.id_venta
+    LEFT JOIN detalles_cobro_deudor d ON d.id_venta = v.id_venta AND d.estado = 'ACTIVO'
     WHERE v.estado = 'PENDIENTE_PAGO' AND v.id_deudor IS NOT NULL
     GROUP BY v.id_venta, v.id_deudor, v.fecha_hora, v.fecha_estimada_pago, v.subtotal_bruto, v.descuento_manual
   ),

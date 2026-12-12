@@ -478,7 +478,7 @@ export type VentaAdeudada = {
   estado: EstadoVentaHistorial;
   subtotalBrutoCentavos: number;
   descuentoManualCentavos: number;
-  /** `true` si la venta tiene al menos un cobro en `detalles_cobro_deudor`: ya no se puede liquidar por completo. */
+  /** `true` si la venta tiene al menos un cobro ACTIVO en `detalles_cobro_deudor`: ya no se puede liquidar por completo. */
   tieneCobros: boolean;
 };
 

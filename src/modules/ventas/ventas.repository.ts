@@ -321,8 +321,9 @@ export async function liquidarFiadoAtomico(
         estado: true,
         subtotalBruto: true,
         descuentoManual: true,
-        // Cuantos cobros tiene: el service rechaza (409) un fiado ya cobrado parcialmente, en el mismo select (sin consulta aparte)
-        _count: { select: { detallesCobroDeudor: true } },
+        // Cuantos cobros ACTIVOS tiene: el service rechaza (409) un fiado ya cobrado parcialmente, en el mismo select (sin
+        // consulta aparte). Un cobro anulado ya no cuenta: no hay nada pagado que desconocer
+        _count: { select: { detallesCobroDeudor: { where: { estado: "ACTIVO" } } } },
       },
     });
     const medios = await tx.medioPago.findMany({
@@ -383,7 +384,8 @@ export async function liquidarFiadoAtomico(
     // en detalles_cobro_deudor), asi que el where por estado no lo ve: si uno se confirmo entre la lectura y este punto,
     // el fiado sigue PENDIENTE_PAGO y el updateMany pasaria. Este count (una sentencia nueva en READ COMMITTED) si lo ve,
     // y el rollback deshace el cambio de estado.
-    const cobrosRegistrados = await tx.detalleCobroDeudor.count({ where: { idVenta: input.idVenta } });
+    // Solo cuentan los ACTIVO, igual que el primer chequeo: un renglon anulado no es plata cobrada
+    const cobrosRegistrados = await tx.detalleCobroDeudor.count({ where: { idVenta: input.idVenta, estado: "ACTIVO" } });
     if (cobrosRegistrados > 0) {
       throw crearErrorFiadoConCobros(input.idVenta, "cobrar por completo");
     }
