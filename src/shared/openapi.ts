@@ -4887,6 +4887,7 @@ export const openapiDocument = {
         description:
           "Anula un cobro COMPLETO, con todos los fiados que pagó, y guarda fecha, usuario y motivo. Es una baja lógica: nada se borra " +
           "y los pagos originales no cambian; lo revertido de cada medio se guarda aparte y se ve en el recibo. " +
+          "Se revierten solo los renglones que sigan `ACTIVO`: lo anulado antes por anular una venta no se toca ni aparece en `fiados[]`. " +
           "Ninguna venta se anula: cada una recupera lo que este cobro le había pagado, y la que había quedado `COMPLETADA` vuelve a " +
           "`PENDIENTE_PAGO` sin fecha de pago. " +
           "Se puede hasta 15 minutos después de registrar el cobro (`fechaHoraLimiteAnulacion` del recibo; el instante límite todavía vale), " +
