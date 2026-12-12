@@ -5,6 +5,8 @@ import {
   consultarCobroSchema,
   consultarCuentasCorrientesSchema,
   consultarEstadoCuentaSchema,
+  consultarFiadosSaldadosConsultaSchema,
+  consultarFiadosSaldadosParametrosSchema,
   registrarCobroCuerpoSchema,
   registrarCobroParametrosSchema,
 } from "./cuentas-corrientes.schemas.js";
@@ -12,6 +14,7 @@ import {
   consultarCobro,
   consultarCuentasCorrientes,
   consultarEstadoCuenta,
+  consultarFiadosSaldados,
   registrarCobro,
 } from "./cuentas-corrientes.service.js";
 
@@ -109,6 +112,37 @@ export async function getConsultarEstadoCuenta(req: Request, res: Response): Pro
 
   try {
     const resultado = await consultarEstadoCuenta(parseo.data);
+    res.status(200).json(resultado);
+  } catch (errorCapturado) {
+    if (responderErrorNegocio(res, errorCapturado)) {
+      return;
+    }
+    throw errorCapturado;
+  }
+}
+
+/**
+ * Handler de `GET /api/cuentas-corrientes/:idDeudor/fiados-saldados`: fiados ya saldados de un deudor, paginados.
+ * Valida el parámetro de ruta y la query y delega en el service. No contiene reglas de negocio ni exige caja abierta.
+ * La sesión y el rol los exige `requerirRol` en la ruta, no este handler.
+ * Respuestas: 200 con la página (vacía si está fuera de rango); 400 con detalle por parámetro si `idDeudor`, `pagina` o
+ * `cantidadPorPagina` son inválidos; 404 `DEUDOR_NO_ENCONTRADO` si el deudor no existe.
+ */
+export async function getConsultarFiadosSaldados(req: Request, res: Response): Promise<void> {
+  // Ruta y query se validan por separado: un `idDeudor` en la query nunca pisa al de la ruta
+  const parseoParametros = consultarFiadosSaldadosParametrosSchema.safeParse(req.params);
+  if (!parseoParametros.success) {
+    res.status(400).json(construirRespuestaValidacion("Parámetros de ruta inválidos", parseoParametros.error.issues));
+    return;
+  }
+  const parseoConsulta = consultarFiadosSaldadosConsultaSchema.safeParse(req.query);
+  if (!parseoConsulta.success) {
+    res.status(400).json(construirRespuestaValidacion("Parámetros de consulta inválidos", parseoConsulta.error.issues));
+    return;
+  }
+
+  try {
+    const resultado = await consultarFiadosSaldados({ ...parseoParametros.data, ...parseoConsulta.data });
     res.status(200).json(resultado);
   } catch (errorCapturado) {
     if (responderErrorNegocio(res, errorCapturado)) {

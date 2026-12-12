@@ -89,6 +89,23 @@ export const consultarEstadoCuentaSchema = z.object({
   idDeudor: enteroDesdeTexto(1, ID_DEUDOR_MAXIMO),
 });
 
+// --- FIADOS SALDADOS DE UN DEUDOR ---
+
+/**
+ * Contrato de entrada del parámetro de ruta de `GET /api/cuentas-corrientes/:idDeudor/fiados-saldados`: el mismo del estado
+ * de cuenta (se reutiliza para que el tope del id no pueda divergir entre las rutas del módulo).
+ */
+export const consultarFiadosSaldadosParametrosSchema = consultarEstadoCuentaSchema;
+
+/**
+ * Contrato de entrada de la query de `GET /api/cuentas-corrientes/:idDeudor/fiados-saldados`: la misma paginación y las mismas
+ * constantes que el listado de deudores y el historial de ventas. Ambos parámetros son opcionales.
+ */
+export const consultarFiadosSaldadosConsultaSchema = z.object({
+  pagina: enteroDesdeTexto(1, PAGINA_MAXIMA).default(1),
+  cantidadPorPagina: enteroDesdeTexto(1, CANTIDAD_POR_PAGINA_MAXIMA).default(CANTIDAD_POR_PAGINA_PREDETERMINADA),
+});
+
 // ===== RECIBO DE UN COBRO =====
 
 /** Tope de `idCobroDeudor`: maximo de una columna integer de PostgreSQL (mas alla, la base fallaria con 500 en lugar de dar 404). */

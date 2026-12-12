@@ -1,12 +1,21 @@
 import type { z } from "zod";
 import type { DatosEnvioVenta } from "../../shared/datos-envio-venta.js";
 import type { Decimal } from "../../shared/decimal.js";
+import type {
+  AnulacionDeRenglon,
+  AnulacionDeRenglonLeida,
+  EstadoCobro,
+  PagoFiado,
+  RenglonCobroLeido,
+  UsuarioDeAnulacion,
+} from "../../shared/pagos-fiado.js";
 import type { Deudor } from "../deudores/deudores.types.js";
 import type { MedioPagoVigente, PagoCobroCalculado } from "../ventas/ventas.types.js";
 import type {
   consultarCobroSchema,
   consultarCuentasCorrientesSchema,
   consultarEstadoCuentaSchema,
+  consultarFiadosSaldadosConsultaSchema,
   registrarCobroCuerpoSchema,
   registrarCobroParametrosSchema,
 } from "./cuentas-corrientes.schemas.js";
@@ -18,6 +27,9 @@ export type ConsultarCuentasCorrientesInput = z.infer<typeof consultarCuentasCor
 
 /** Parámetro de ruta validado de `GET /api/cuentas-corrientes/:idDeudor`. */
 export type ConsultarEstadoCuentaInput = z.infer<typeof consultarEstadoCuentaSchema>;
+
+/** Entrada de `GET /api/cuentas-corrientes/:idDeudor/fiados-saldados`: el deudor de la ruta y la paginación de la query. */
+export type ConsultarFiadosSaldadosInput = ConsultarEstadoCuentaInput & z.infer<typeof consultarFiadosSaldadosConsultaSchema>;
 
 // --- DATOS DE LA BASE ---
 
@@ -98,20 +110,17 @@ export type FiadoLeido = {
   montosCobrados: Decimal[];
 };
 
-/** Un cobro aplicado a un fiado, tal como lo lee el estado de cuenta: cuándo, con qué recibo y cuánto se aplicó a ESE fiado. */
-export type PagoDeFiadoLeido = {
-  idCobroDeudor: number;
-  /** Se asigna en la misma transacción que crea el cobro, pero la columna es nullable: se informa tal cual está guardada. */
-  numeroRecibo: string | null;
-  fechaHora: Date;
-  /** Lo aplicado a este fiado (`detalles_cobro_deudor.monto`), no el total del cobro, que puede cubrir varios fiados. */
-  monto: Decimal;
-};
+/**
+ * Un cobro aplicado a un fiado, tal como lo lee el estado de cuenta: cuándo, con qué recibo, cuánto se aplicó a ESE fiado, su
+ * estado, los medios con que se pagó y, si se anuló, su auditoría. Es el renglón compartido con el detalle de venta.
+ */
+export type PagoDeFiadoLeido = RenglonCobroLeido;
 
 /**
  * Un fiado pendiente con el detalle de sus cobros y sus datos de envío, para el estado de cuenta. Los cobros ya vienen ordenados
- * por fecha ascendente. Los datos de envío se suman acá y no en `FiadoLeido`, porque `FiadoLeido` también lo lee el cobro
- * (que no los necesita).
+ * por fecha ascendente e INCLUYEN los anulados: `montosCobrados` (de `FiadoLeido`) trae solo los ACTIVOS, que son los que cuentan
+ * para `yaPagado`, la falta y el saldo. Los datos de envío se suman acá y no en `FiadoLeido`, porque `FiadoLeido` también lo lee
+ * el cobro (que no los necesita).
  */
 export type FiadoConPagosLeido = FiadoLeido &
   DatosEnvioVenta & {
@@ -122,7 +131,33 @@ export type FiadoConPagosLeido = FiadoLeido &
 export type EstadoCuentaLeido = {
   deudor: Deudor | null;
   fiados: FiadoConPagosLeido[];
+  /** Ventas `COMPLETADA` del deudor (fiados ya saldados; una `ANULADA` no cuenta). Es 0 si el deudor no existe. */
+  cantidadFiadosSaldados: number;
 };
+
+// --- FIADOS SALDADOS: DATOS DE LA BASE ---
+
+/** Un fiado ya saldado (venta `COMPLETADA` con deudor), tal como lo lee `GET /api/cuentas-corrientes/:idDeudor/fiados-saldados`. */
+export type FiadoSaldadoLeido = {
+  idVenta: number;
+  numeroComprobante: string | null;
+  fechaHora: Date;
+  /** Cuándo se saldó. Nulo solo en datos inconsistentes: una venta `COMPLETADA` siempre lo tiene. */
+  fechaHoraPago: Date | null;
+  subtotalBruto: Decimal;
+  descuentoManual: Decimal;
+  /** Renglones de cobro de deudor de cualquier estado, del cobro más viejo al más nuevo. Vacío si se liquidó con Liquidar Fiado. */
+  renglones: RenglonCobroLeido[];
+  /** Pagos de la venta (`pagos_venta`): solo hay si se liquidó con Liquidar Fiado. En el orden en que se guardaron. */
+  pagosVenta: Array<{ idMedioPago: number; nombreMedioPago: string; montoBase: Decimal }>;
+};
+
+/** Una página de fiados saldados con el total, o `null` si el deudor no existe (el service decide el 404 antes de armar nada). */
+export type PaginaFiadosSaldadosLeida = {
+  fiados: FiadoSaldadoLeido[];
+  /** Total de fiados saldados del deudor, sin paginar. */
+  totalRegistros: number;
+} | null;
 
 // --- RESPUESTA HTTP ---
 
@@ -165,16 +200,13 @@ export type ConsultarCuentasCorrientesResponse = {
   paginacion: PaginacionCuentasCorrientes;
 };
 
-/** Un cobro aplicado a un fiado, en el estado de cuenta. El `monto` va como texto con 2 decimales. */
-export type PagoDeFiado = {
-  idCobroDeudor: number;
-  /** Número del recibo del cobro (`REC-` y 8 dígitos). */
-  numeroRecibo: string | null;
-  /** Instante del cobro, en ISO 8601. */
-  fechaHora: string;
-  /** Lo aplicado a ESTE fiado (no el total del cobro, que puede cubrir varios fiados). */
-  monto: string;
-};
+/**
+ * Un cobro aplicado a un fiado, en el estado de cuenta y en los fiados saldados: el mismo tipo que `pagosFiado` del detalle de
+ * venta. El `monto` va como texto con 2 decimales y es lo aplicado a ESTE fiado. Trae `estado`, `fechaHoraLimiteAnulacion`,
+ * `mediosPago` y `anulacion`; los anulados vienen en la lista, así que el front NO debe sumar `pagos[]` a ciegas: lo cobrado
+ * es `yaPagado`, que cuenta solo los ACTIVOS.
+ */
+export type PagoDeFiado = PagoFiado;
 
 /**
  * Un fiado pendiente en el estado de cuenta. Los importes van como texto con 2 decimales.
@@ -196,13 +228,14 @@ export type FiadoDeEstadoCuenta = {
   vencido: boolean;
   /** Subtotal bruto menos descuento manual de la venta. */
   importeAdeudado: string;
-  /** Suma de lo cobrado hasta ahora de este fiado. */
+  /** Suma de lo cobrado hasta ahora de este fiado: solo los cobros ACTIVOS. */
   yaPagado: string;
   /** `importeAdeudado - yaPagado`. */
   falta: string;
   /**
-   * Cobros aplicados a este fiado, del más viejo al más nuevo (`fechaHora` ascendente, desempate por `idCobroDeudor`).
-   * La suma de sus `monto` es `yaPagado`. Vacío si todavía no se cobró nada.
+   * Cobros aplicados a este fiado, del más viejo al más nuevo (`fechaHora` ascendente, desempate por `idCobroDeudor`), con los
+   * anulados incluidos (con su `estado` y su `anulacion`). `yaPagado` es la suma de los `monto` de los ACTIVOS solamente.
+   * Vacío si todavía no se cobró nada.
    */
   pagos: PagoDeFiado[];
 } & DatosEnvioVenta;
@@ -216,6 +249,36 @@ export type EstadoCuentaResponse = {
   deudor: Deudor;
   saldo: string;
   fiados: FiadoDeEstadoCuenta[];
+  /** Cantidad de fiados ya saldados del deudor (ventas `COMPLETADA` con ese deudor; una `ANULADA` no cuenta). Se listan en `fiados-saldados`. */
+  cantidadFiadosSaldados: number;
+};
+
+// --- FIADOS SALDADOS: RESPUESTA HTTP ---
+
+/** Un fiado saldado en la respuesta. Los importes van como texto con 2 decimales. */
+export type FiadoSaldado = {
+  idVenta: number;
+  numeroComprobante: string | null;
+  /** Instante de la venta, en ISO 8601. */
+  fechaHora: string;
+  /** Instante en que se saldó (ISO 8601). */
+  fechaHoraPago: string | null;
+  /** Subtotal bruto menos descuento manual de la venta. */
+  importeAdeudado: string;
+  /** Igual al `importeAdeudado`: un fiado saldado está pagado por completo, sin importar la vía (cobros de deudor o Liquidar Fiado). */
+  yaPagado: string;
+  /** Cobros del fiado, del más viejo al más nuevo; con Liquidar Fiado, una única línea sintética sin recibo. */
+  pagos: PagoDeFiado[];
+};
+
+/**
+ * Respuesta exitosa de `GET /api/cuentas-corrientes/:idDeudor/fiados-saldados`.
+ * Orden: `fechaHoraPago` e `idVenta` descendentes. Una página fuera de rango devuelve `fiados` vacío.
+ */
+export type ConsultarFiadosSaldadosResponse = {
+  exito: true;
+  fiados: FiadoSaldado[];
+  paginacion: PaginacionCuentasCorrientes;
 };
 
 // ===== COBRO DE FIADOS: ENTRADA =====
@@ -361,6 +424,10 @@ export type FiadoCobroLeido = {
   numeroComprobante: string | null;
   /** Lo aplicado a este fiado (`detalles_cobro_deudor.monto`). */
   monto: Decimal;
+  /** Estado del renglon: ACTIVO o ANULADO (su cobro o la venta se anularon). */
+  estado: EstadoCobro;
+  /** Nulo si el renglon esta ACTIVO. */
+  anulacion: AnulacionDeRenglonLeida | null;
 } & DatosEnvioVenta;
 
 /** Un pago de un cobro, tal como se guardo (recargo o descuento congelado). Todo con Decimal exacto. */
@@ -376,6 +443,17 @@ export type PagoCobroLeido = {
   montoRecibido: Decimal | null;
   /** Nulo siempre que `montoRecibido` sea nulo. */
   vuelto: Decimal | null;
+  /** Suma de `monto_base` de las reversiones de este medio (0 si no hay): lo que se revirtio al anular renglones. */
+  montoBaseRevertido: Decimal;
+  /** Suma de `monto_final` de las reversiones de este medio (0 si no hay). */
+  montoFinalRevertido: Decimal;
+};
+
+/** Auditoria de la anulacion de un cobro completo, tal como se leyo. */
+export type AnulacionCobroLeida = {
+  fechaHora: Date;
+  motivo: string;
+  usuario: UsuarioDeAnulacion;
 };
 
 /** Cobro completo con su deudor, usuario, fiados y pagos, tal como lo entrega el repository. Sin DNI ni telefono del deudor. */
@@ -384,6 +462,9 @@ export type CobroLeido = {
   /** Se asigna en la misma transaccion que crea el cobro, pero la columna es nullable: se informa tal cual esta guardada. */
   numeroRecibo: string | null;
   fechaHora: Date;
+  estado: EstadoCobro;
+  /** Nulo si el cobro esta ACTIVO. */
+  anulacion: AnulacionCobroLeida | null;
   deudor: DeudorDeRecibo;
   /** Quien registro el cobro (el usuario de la sesion de ese momento). */
   usuario: UsuarioDeRecibo;
@@ -414,9 +495,29 @@ export type FiadoDeRecibo = {
   numeroComprobante: string | null;
   /** Lo aplicado a este fiado en este cobro. */
   montoAbonado: string;
+  /** Estado del renglon: ACTIVO o ANULADO. */
+  estado: EstadoCobro;
+  /** Nulo si el renglon esta ACTIVO; si no, fecha, motivo, usuario y origen (`COBRO` o `VENTA`) de la anulacion. */
+  anulacion: AnulacionDeRenglon | null;
 } & DatosEnvioVenta;
 
-/** Respuesta exitosa (200) de `GET /api/cuentas-corrientes/cobros/:idCobroDeudor`. Los pagos tienen la misma forma que en el 201 del cobro. */
+/** Un pago en el recibo: lo del 201 del cobro mas lo que se revirtio de ese medio. Los importes van como texto con 2 decimales. */
+export type PagoDeRecibo = PagoDeCobro & {
+  /** Suma de lo revertido de la base de este medio (`"0.00"` si nada). El neto es `montoBase` menos este valor. */
+  montoBaseRevertido: string;
+  /** Suma de lo revertido del monto final de este medio (`"0.00"` si nada). */
+  montoFinalRevertido: string;
+};
+
+/** Auditoria de la anulacion de un cobro completo en la respuesta. */
+export type AnulacionDeCobro = {
+  /** ISO 8601. */
+  fechaHora: string;
+  motivo: string;
+  usuario: UsuarioDeAnulacion;
+};
+
+/** Respuesta exitosa (200) de `GET /api/cuentas-corrientes/cobros/:idCobroDeudor`. Los pagos son los del 201 del cobro mas lo revertido. */
 export type ConsultarCobroResponse = {
   exito: true;
   cobro: {
@@ -424,11 +525,16 @@ export type ConsultarCobroResponse = {
     numeroRecibo: string | null;
     /** Instante del cobro en ISO 8601. */
     fechaHora: string;
+    estado: EstadoCobro;
+    /** Nulo si el cobro esta ACTIVO. */
+    anulacion: AnulacionDeCobro | null;
+    /** Hasta cuando se puede anular el cobro (ISO 8601): `fechaHora` mas `LIMITE_MINUTOS_ANULACION`. Nulo si esta ANULADO. */
+    fechaHoraLimiteAnulacion: string | null;
   };
   deudor: DeudorDeRecibo;
   usuario: UsuarioDeRecibo;
   fiados: FiadoDeRecibo[];
-  pagos: PagoDeCobro[];
+  pagos: PagoDeRecibo[];
   /** Suma de los montos finales de los pagos: lo que pago el cliente, con los recargos o descuentos de los medios. */
   totalCobrado: string;
 };

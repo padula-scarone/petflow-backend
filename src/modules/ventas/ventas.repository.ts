@@ -1,8 +1,9 @@
 import type { Prisma } from "../../generated/prisma/client.js";
 import { convertirFechaHorarioEntrega, type FechaHorarioEntrega } from "../../shared/datos-envio-venta.js";
-import { aDecimal } from "../../shared/decimal.js";
+import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto, textoAFechaCalendario } from "../../shared/fecha-calendario.js";
 import { textoAHoraDelDia } from "../../shared/hora-del-dia.js";
+import { convertirRenglonCobroLeido, SELECCION_RENGLON_COBRO } from "../../shared/pagos-fiado.js";
 import { prisma } from "../../shared/prisma.js";
 import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import { construirCondicionCambiosActivos } from "../cambios-mercaderia/cambios-mercaderia.repository.js";
@@ -571,7 +572,7 @@ export async function anularVentaAtomica(
  * Cliente de consulta que aceptan las lecturas agrupadas: el cliente normal de Prisma o el de una transacción interactiva.
  * Solo se exige lo que usan, para poder reutilizarlas dentro y fuera de una transacción.
  */
-type ClienteConsulta = Pick<typeof prisma, "cambioMercaderia" | "pagoVenta" | "detalleVenta" | "$queryRaw">;
+type ClienteConsulta = Pick<typeof prisma, "cambioMercaderia" | "pagoVenta" | "detalleVenta" | "detalleCobroDeudor" | "$queryRaw">;
 
 /**
  * Cuenta los cambios ACTIVOS vinculados a cada venta de un conjunto, en una sola consulta.
@@ -600,6 +601,48 @@ async function contarCambiosActivosPorVenta(
     }
   }
   return cantidades;
+}
+
+/** Lo que tiene una venta en `detalles_cobro_deudor`: cuántos renglones (de cualquier estado) y cuánto suman los ACTIVOS. */
+type ResumenCobrosDeVenta = {
+  cantidadRenglones: number;
+  yaPagadoActivo: Decimal;
+};
+
+/**
+ * Resume los renglones de cobro de deudor de cada venta de un conjunto, en una sola consulta agrupada (sin N+1).
+ * Agrupa por venta Y estado, sin filtrar por estado: `esFiado` necesita saber si la venta tuvo algún renglón de CUALQUIER
+ * estado (haber sido fiada no cambia al anular un cobro), y `yaPagado` necesita la suma de solo los ACTIVOS. Una consulta
+ * filtrada por `ACTIVO` serviría para lo segundo pero ocultaría los renglones anulados de lo primero. Usa el índice
+ * `detalles_cobro_deudor_id_venta_estado_idx`.
+ * Las ventas sin renglones no aparecen en el resultado: el llamador asume 0.
+ * @param idsVentas Ids de la página; vacío no consulta.
+ */
+async function resumirCobrosDeudorPorVenta(
+  cliente: ClienteConsulta,
+  idsVentas: number[],
+): Promise<Map<number, ResumenCobrosDeVenta>> {
+  const resumenes = new Map<number, ResumenCobrosDeVenta>();
+  if (idsVentas.length === 0) {
+    return resumenes;
+  }
+
+  const grupos = await cliente.detalleCobroDeudor.groupBy({
+    by: ["idVenta", "estado"],
+    where: { idVenta: { in: idsVentas } },
+    _count: { _all: true },
+    _sum: { monto: true },
+  });
+  for (const grupo of grupos) {
+    const resumen = resumenes.get(grupo.idVenta) ?? { cantidadRenglones: 0, yaPagadoActivo: new Decimal(0) };
+    resumen.cantidadRenglones += grupo._count._all;
+    // Solo los ACTIVOS suman a lo pagado; `_sum.monto` es nulo solo si el grupo no tiene filas
+    if (grupo.estado === "ACTIVO" && grupo._sum.monto !== null) {
+      resumen.yaPagadoActivo = resumen.yaPagadoActivo.plus(aDecimal(grupo._sum.monto));
+    }
+    resumenes.set(grupo.idVenta, resumen);
+  }
+  return resumenes;
 }
 
 /** Fila de lo ya devuelto de un producto de la venta: la cantidad llega como texto exacto (`::text`). */
@@ -721,8 +764,9 @@ function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMix
  * Busca una página del historial de ventas y el total de registros que cumplen el filtro.
  * Orden fijo: fecha descendente con desempate por id descendente; sin desempate la paginación
  * podría repetir o saltarse filas que comparten la misma fecha.
- * Todo corre en una transacción `RepeatableRead` (ids de ventas mixtas si hace falta, lista, total, cambios activos
- * y renglones), así que la página, el total, los conteos y los productos salen de la misma foto de la base.
+ * Todo corre en una transacción `RepeatableRead` (ids de ventas mixtas si hace falta, lista, total, cambios activos,
+ * cobros de deudor y renglones), así que la página, el total, los conteos y los productos salen de la misma foto de la base.
+ * Los cobros de deudor se resumen con UNA consulta agrupada por página (`resumirCobrosDeudorPorVenta`), sin N+1.
  * @param filtro Filtros ya traducidos (fechas como instantes).
  * @param desplazamiento Cantidad de filas a saltar.
  * @param cantidadPorPagina Cantidad máxima de filas a devolver.
@@ -757,6 +801,9 @@ export async function buscarHistorialVentas(
           fechaHoraPago: true,
           estado: true,
           montoTotal: true,
+          // Base del importe adeudado de un fiado (para `montoPagado` y `montoFaltante`)
+          subtotalBruto: true,
+          descuentoManual: true,
           // Obsoleto, pero las ventas anteriores al vínculo con deudores lo conservan
           clienteReferencia: true,
           // En el mismo select de la venta (un JOIN, sin consulta por fila)
@@ -770,6 +817,9 @@ export async function buscarHistorialVentas(
       // Una sola consulta agrupada para toda la página (no una por venta)
       const idsVentas = filas.map((fila) => fila.idVenta);
       const cambiosActivosPorVenta = await contarCambiosActivosPorVenta(transaccion, idsVentas);
+
+      // Y una sola para los cobros de deudor de toda la página: alimenta `esFiado`, `montoPagado` y `montoFaltante`
+      const cobrosPorVenta = await resumirCobrosDeudorPorVenta(transaccion, idsVentas);
 
       // Los renglones de toda la pagina tambien van juntos (sin N+1) y dentro de la misma foto que la lista
       const renglones = await buscarRenglonesDeVentas(transaccion, idsVentas);
@@ -788,6 +838,11 @@ export async function buscarHistorialVentas(
           modalidadEntrega: fila.modalidadEntrega,
           // Las ventas sin cambios no vienen del groupBy: valen 0
           cantidadCambiosActivos: cambiosActivosPorVenta.get(fila.idVenta) ?? 0,
+          subtotalBruto: aDecimal(fila.subtotalBruto),
+          descuentoManual: aDecimal(fila.descuentoManual),
+          // Las ventas sin renglones de cobro tampoco vienen del groupBy: valen 0
+          cantidadRenglonesCobro: cobrosPorVenta.get(fila.idVenta)?.cantidadRenglones ?? 0,
+          yaPagadoPorCobros: cobrosPorVenta.get(fila.idVenta)?.yaPagadoActivo ?? new Decimal(0),
         })),
         totalRegistros,
         renglones,
@@ -861,6 +916,12 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
           medioPago: { select: { idMedioPago: true, nombre: true } },
         },
       },
+      // Todos los renglones de cobro de deudor, de cualquier estado (con su auditoria y los medios del cobro), del cobro
+      // mas viejo al mas nuevo: alimentan `esFiado`, `montoPagado` y `pagosFiado`. En el mismo select de la venta, sin N+1
+      detallesCobroDeudor: {
+        orderBy: [{ cobro: { fechaHora: "asc" } }, { idCobroDeudor: "asc" }],
+        select: SELECCION_RENGLON_COBRO,
+      },
     },
   });
 
@@ -930,6 +991,7 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
             motivo: venta.motivoAnulacion,
             usuario: { idUsuario: venta.usuarioAnulacion.idUsuario, nombre: venta.usuarioAnulacion.nombre },
           },
+    renglonesCobro: venta.detallesCobroDeudor.map(convertirRenglonCobroLeido),
   };
 }
 
