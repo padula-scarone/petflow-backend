@@ -275,7 +275,7 @@ const pagoFiado = {
         "Sirve para consultar el recibo: `GET /api/cuentas-corrientes/cobros/{idCobroDeudor}`. Nulo solo en la línea sintética de un fiado " +
         "liquidado con Liquidar Fiado, que no deja renglones de cobro",
     },
-    numeroRecibo: { type: "string", nullable: true, example: "REC-00000004", description: "Recibo del cobro. Nulo en la línea sintética" },
+    numeroRecibo: { type: "string", nullable: true, example: "PAGO-4", description: "Recibo del cobro. Nulo en la línea sintética" },
     fechaHora: {
       type: "string",
       format: "date-time",
@@ -444,7 +444,7 @@ const ventaRegistrada = {
         idVenta: { type: "integer", example: 1 },
         numeroComprobante: {
           type: "string",
-          example: "CMP-00000001",
+          example: "VENTA-1",
           description:
             "Siempre presente. Toda venta emite comprobante al instante: ticket de pago si el estado es " +
             "COMPLETADA, ticket de deuda si es PENDIENTE_PAGO (el frontend lo deduce de `estado`)",
@@ -554,7 +554,7 @@ const historialConsultado = {
           numeroComprobante: {
             type: "string",
             nullable: true,
-            example: "CMP-00000010",
+            example: "VENTA-10",
             description: "Nulo solo en datos anteriores al backfill",
           },
           fechaHora: { type: "string", format: "date-time" },
@@ -692,7 +692,7 @@ const ventaConsultada = {
         numeroComprobante: {
           type: "string",
           nullable: true,
-          example: "CMP-00000010",
+          example: "VENTA-10",
           description: "Nulo solo en datos anteriores al backfill",
         },
         fechaHora: { type: "string", format: "date-time" },
@@ -929,7 +929,7 @@ const fiadoCobrado = {
         numeroComprobante: {
           type: "string",
           nullable: true,
-          example: "CMP-00000010",
+          example: "VENTA-10",
           description: "El mismo del ticket de deuda: el comprobante pasa a ser un recibo de pago. Nulo solo en datos anteriores al backfill",
         },
         estado: { type: "string", enum: ["COMPLETADA"] },
@@ -1000,7 +1000,7 @@ const ventaAnulada = {
       type: "object",
       properties: {
         idVenta: { type: "integer", example: 42 },
-        numeroComprobante: { type: "string", nullable: true, example: "CMP-00000042" },
+        numeroComprobante: { type: "string", nullable: true, example: "VENTA-42" },
         estado: { type: "string", enum: ["ANULADA"], example: "ANULADA" },
         estadoAnterior: {
           type: "string",
@@ -1030,7 +1030,7 @@ const ventaAnulada = {
         type: "object",
         properties: {
           idCobroDeudor: { type: "integer", example: 9 },
-          numeroRecibo: { type: "string", nullable: true, example: "REC-00000009" },
+          numeroRecibo: { type: "string", nullable: true, example: "PAGO-9" },
           estado: {
             type: "string",
             enum: ["ACTIVO", "ANULADO"],
@@ -1119,11 +1119,22 @@ const usuarioCambio = {
 };
 
 /**
+ * Propiedad `numeroDevolucion` de toda respuesta que devuelve `idCambio` (#89). No es una columna: se arma desde el id.
+ * Los ejemplos con otro `idCambio` pisan `example`.
+ */
+const propiedadNumeroDevolucion = {
+  type: "string",
+  example: "DEVOLUCION-7",
+  description: "`DEVOLUCION-` más `idCambio`, sin ceros a la izquierda. No se guarda: se arma al responder",
+};
+
+/**
  * Cambio completo (ver `CambioDetalle`): el contenido de `GET /api/cambios-mercaderia/{idCambio}` y la base de `cambio` en el `POST`.
  * Cantidades como texto con 3 decimales e importes como texto con 2.
  */
 const propiedadesCambioDetalle = {
   idCambio: { type: "integer", example: 7 },
+  numeroDevolucion: propiedadNumeroDevolucion,
   fechaHora: { type: "string", format: "date-time", example: "2026-11-13T15:20:00.000Z" },
   estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
   fechaHoraLimiteModificacion: {
@@ -1149,7 +1160,7 @@ const propiedadesCambioDetalle = {
       numeroComprobante: {
         type: "string",
         nullable: true,
-        example: "CMP-00000042",
+        example: "VENTA-42",
         description: "Nulo solo en datos anteriores al backfill del comprobante",
       },
       // Datos de envío de la venta vinculada (al final, para no mover los campos existentes)
@@ -1282,6 +1293,7 @@ const propiedadesCambioDetalle = {
 /** Campos requeridos del cambio completo. */
 const requeridosCambioDetalle = [
   "idCambio",
+  "numeroDevolucion",
   "fechaHora",
   "estado",
   "fechaHoraLimiteModificacion",
@@ -1636,11 +1648,12 @@ const historialDevolucionesConsultado = {
         type: "object",
         properties: {
           idCambio: { type: "integer", example: 90, description: "Es el `idCambio` de siempre: sirve en `GET /api/devoluciones/{idCambio}`" },
+          numeroDevolucion: { ...propiedadNumeroDevolucion, example: "DEVOLUCION-90" },
           fechaHora: { type: "string", format: "date-time", example: "2026-12-09T14:03:11.123Z" },
           estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
           fechaHoraLimiteModificacion: propiedadFechaHoraLimiteModificacionDevolucion,
           idVentaOriginal: { type: "integer", nullable: true, example: 205, description: "Nulo solo en cambios anteriores sin ticket vinculado" },
-          numeroComprobanteVentaOriginal: { type: "string", nullable: true, example: "CMP-00000205" },
+          numeroComprobanteVentaOriginal: { type: "string", nullable: true, example: "VENTA-205" },
           tipo: propiedadTipoDevolucionConsultada,
           cantidadRenglonesDevueltos: { type: "integer", example: 2 },
           cantidadRenglonesEntregados: { type: "integer", example: 1 },
@@ -1653,6 +1666,7 @@ const historialDevolucionesConsultado = {
         },
         required: [
           "idCambio",
+          "numeroDevolucion",
           "fechaHora",
           "estado",
           "fechaHoraLimiteModificacion",
@@ -1694,6 +1708,7 @@ const devolucionConsultada = {
       type: "object",
       properties: {
         idCambio: { type: "integer", example: 90 },
+        numeroDevolucion: { ...propiedadNumeroDevolucion, example: "DEVOLUCION-90" },
         fechaHora: { type: "string", format: "date-time", example: "2026-12-09T14:03:11.123Z" },
         estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
         fechaHoraLimiteModificacion: propiedadFechaHoraLimiteModificacionDevolucion,
@@ -1703,7 +1718,7 @@ const devolucionConsultada = {
           nullable: true,
           properties: {
             idVenta: { type: "integer", example: 205 },
-            numeroComprobante: { type: "string", nullable: true, example: "CMP-00000205" },
+            numeroComprobante: { type: "string", nullable: true, example: "VENTA-205" },
           },
           required: ["idVenta", "numeroComprobante"],
         },
@@ -1732,6 +1747,7 @@ const devolucionConsultada = {
       },
       required: [
         "idCambio",
+        "numeroDevolucion",
         "fechaHora",
         "estado",
         "fechaHoraLimiteModificacion",
@@ -1788,8 +1804,11 @@ const devolucionRegistrada = {
         idCambio: {
           type: "integer",
           example: 7,
-          description: "Es el `idCambio` de siempre: la misma id sirve en `GET /api/cambios-mercaderia/{idCambio}`",
+          description:
+            "Es la id del documento: sirve en `GET /api/devoluciones/{idCambio}`. `GET /api/cambios-mercaderia/{idCambio}` de una devolución " +
+            "con renglones responde 409 `DEVOLUCION_CON_RENGLONES` y el historial de cambios no la lista",
         },
+        numeroDevolucion: propiedadNumeroDevolucion,
         fechaHora: { type: "string", format: "date-time", example: "2026-11-13T15:20:00.000Z" },
         estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
         tipo: {
@@ -1805,7 +1824,7 @@ const devolucionRegistrada = {
             numeroComprobante: {
               type: "string",
               nullable: true,
-              example: "CMP-00000042",
+              example: "VENTA-42",
               description: "Nulo solo en datos anteriores al backfill del comprobante",
             },
           },
@@ -1859,6 +1878,7 @@ const devolucionRegistrada = {
       },
       required: [
         "idCambio",
+        "numeroDevolucion",
         "fechaHora",
         "estado",
         "tipo",
@@ -2055,6 +2075,7 @@ const historialCambiosConsultado = {
         type: "object",
         properties: {
           idCambio: { type: "integer", example: 7 },
+          numeroDevolucion: propiedadNumeroDevolucion,
           fechaHora: { type: "string", format: "date-time" },
           estado: { type: "string", enum: ["ACTIVO", "ANULADO"] },
           fechaHoraLimiteModificacion: {
@@ -2067,7 +2088,7 @@ const historialCambiosConsultado = {
           numeroComprobanteVentaOriginal: {
             type: "string",
             nullable: true,
-            example: "CMP-00000042",
+            example: "VENTA-42",
             description: "Nulo sin venta original o si la venta es anterior al backfill del comprobante",
           },
           idProductoDevuelto: { type: "integer", example: 1 },
@@ -2098,6 +2119,7 @@ const historialCambiosConsultado = {
         },
         required: [
           "idCambio",
+          "numeroDevolucion",
           "fechaHora",
           "estado",
           "fechaHoraLimiteModificacion",
@@ -2662,7 +2684,7 @@ const fiadoDeEstadoCuenta = {
     numeroComprobante: {
       type: "string",
       nullable: true,
-      example: "CMP-00000010",
+      example: "VENTA-10",
       description: "Ticket de deuda del fiado. Nulo solo en datos muy anteriores",
     },
     fechaHora: { type: "string", format: "date-time", description: "Instante de la venta (ISO 8601)" },
@@ -2767,7 +2789,7 @@ const fiadosSaldadosConsultados = {
         type: "object",
         properties: {
           idVenta: { type: "integer", example: 10 },
-          numeroComprobante: { type: "string", nullable: true, example: "CMP-00000010", description: "Ticket de deuda del fiado. Nulo solo en datos muy anteriores" },
+          numeroComprobante: { type: "string", nullable: true, example: "VENTA-10", description: "Ticket de deuda del fiado. Nulo solo en datos muy anteriores" },
           fechaHora: { type: "string", format: "date-time", description: "Instante de la venta (ISO 8601)" },
           fechaHoraPago: {
             type: "string",
@@ -2812,7 +2834,7 @@ const cobrosDeudorConsultados = {
         type: "object",
         properties: {
           idCobroDeudor: { type: "integer", example: 9, description: "Sirve para consultar el recibo del cobro" },
-          numeroRecibo: { type: "string", nullable: true, example: "REC-00000009" },
+          numeroRecibo: { type: "string", nullable: true, example: "PAGO-9" },
           fechaHora: { type: "string", format: "date-time", description: "Instante del cobro (ISO 8601)" },
           estado: { type: "string", enum: ["ACTIVO", "ANULADO"], example: "ACTIVO" },
           totalCobrado: {
@@ -2974,7 +2996,7 @@ const cobroDeudorRegistrado = {
       type: "object",
       properties: {
         idCobroDeudor: { type: "integer", example: 5 },
-        numeroRecibo: { type: "string", example: "REC-00000005", description: "`REC-` más el id del cobro con 8 dígitos" },
+        numeroRecibo: { type: "string", example: "PAGO-5", description: "`PAGO-` más el id del cobro, sin ceros a la izquierda" },
         fechaHora: { type: "string", format: "date-time", description: "Instante del cobro; es también la fecha de pago de los fiados que se completaron" },
       },
       required: ["idCobroDeudor", "numeroRecibo", "fechaHora"],
@@ -2987,7 +3009,7 @@ const cobroDeudorRegistrado = {
         type: "object",
         properties: {
           idVenta: { type: "integer", example: 12 },
-          numeroComprobante: { type: "string", nullable: true, example: "CMP-00000012" },
+          numeroComprobante: { type: "string", nullable: true, example: "VENTA-12" },
           montoAbonado: { type: "string", example: "500.00" },
           faltaAntes: { type: "string", example: "1500.00" },
           faltaDespues: { type: "string", example: "1000.00", description: "`faltaAntes - montoAbonado`" },
@@ -3071,7 +3093,7 @@ const cobroAnulado = {
       type: "object",
       properties: {
         idCobroDeudor: { type: "integer", example: 9 },
-        numeroRecibo: { type: "string", nullable: true, example: "REC-00000009" },
+        numeroRecibo: { type: "string", nullable: true, example: "PAGO-9" },
         estado: { type: "string", enum: ["ANULADO"] },
         anulacion: {
           type: "object",
@@ -3116,7 +3138,7 @@ const ejemploCobroAnulado = {
   fechaHoraServidor: "2026-12-12T15:04:03.120Z",
   cobro: {
     idCobroDeudor: 9,
-    numeroRecibo: "REC-00000009",
+    numeroRecibo: "PAGO-9",
     estado: "ANULADO",
     anulacion: {
       fechaHora: "2026-12-12T15:04:02.480Z",
@@ -3222,7 +3244,7 @@ const reciboCobroConsultado = {
         type: "object",
         properties: {
           idVenta: { type: "integer", example: 12 },
-          numeroComprobante: { type: "string", nullable: true, example: "CMP-00000012" },
+          numeroComprobante: { type: "string", nullable: true, example: "VENTA-12" },
           montoAbonado: { type: "string", example: "500.00", description: "Lo aplicado a este fiado en este cobro" },
           // Datos de envío de la venta del fiado (al final, para no mover los campos existentes)
           ...datosEnvioVenta,
@@ -4494,7 +4516,8 @@ export const openapiDocument = {
           "**Simultaneidad:** las operaciones sobre una misma venta se procesan de a una (se bloquea la venta y luego los productos en orden de id). " +
           "Si otra operación en curso impide tomar los bloqueos a tiempo, 409 `DEVOLUCION_SIMULTANEA`: no se guardó nada y se puede reintentar. " +
           "**Respuesta:** `devolucion` trae el documento con sus renglones, `tipo` (`CAMBIO`, `REEMBOLSO` o `MIXTO`, derivado), los valores, `saldoNeto`, `movimientoCaja` y `pago`. " +
-          "Su `idCambio` es el de siempre: el documento también aparece en `GET /api/cambios-mercaderia/{idCambio}` y en el historial. " +
+          "Su `idCambio` sirve en `GET /api/devoluciones/{idCambio}`; el documento NO se consulta por `/api/cambios-mercaderia`: `GET /api/cambios-mercaderia/{idCambio}` " +
+          "responde 409 `DEVOLUCION_CON_RENGLONES` y el historial de cambios no lo lista. " +
           "**Anulación:** una devolución con renglones se anula con `POST /api/devoluciones/{idCambio}/anulacion`, no con `POST /api/cambios-mercaderia/{idCambio}/anulacion` (esa ruta responde 409 `DEVOLUCION_CON_RENGLONES`). " +
           "**Errores:** todos traen `codigo`, legible por máquina. " +
           "Orden de evaluación: 400 (formato), 404 (productos devueltos y entregados, venta), 400 (entregado inactivo, cantidades, bolsa abierta y peso), 409 (estado de la venta, fiada), " +
@@ -5106,7 +5129,7 @@ export const openapiDocument = {
         summary: "Cobrar uno o varios fiados de un deudor",
         description:
           "Registra en una sola operación el cobro de uno o varios fiados (`PENDIENTE_PAGO`) del mismo deudor, con pagos parciales, " +
-          "uno o varios medios de pago y un recibo consolidado (`REC-` más el id con 8 dígitos). " +
+          "uno o varios medios de pago y un recibo consolidado (`PAGO-` más el id del cobro). " +
           "**fiados:** por cada uno, `idVenta` y `monto` (mayor a 0, hasta 2 decimales y no mayor a lo que falta de ese fiado; sin `idVenta` repetido). " +
           "Lo que falta es el importe adeudado (subtotal bruto menos descuento manual) menos lo ya cobrado: es el mismo `falta` del estado de cuenta. " +
           "**pagos:** la misma forma que en Liquidar Fiado: `idMedioPago`, `monto` (la porción base, sin recargo) y `montoRecibido` opcional, solo en un medio EFECTIVO " +
@@ -5158,12 +5181,12 @@ export const openapiDocument = {
                 schema: cobroDeudorRegistrado,
                 example: {
                   exito: true,
-                  cobro: { idCobroDeudor: 5, numeroRecibo: "REC-00000005", fechaHora: "2026-11-22T15:30:00.000Z" },
+                  cobro: { idCobroDeudor: 5, numeroRecibo: "PAGO-5", fechaHora: "2026-11-22T15:30:00.000Z" },
                   deudor: { idDeudor: 7, nombreCompleto: "Prueba Uno", telefono: "5491100000001", dni: "99000001" },
                   fiados: [
                     {
                       idVenta: 12,
-                      numeroComprobante: "CMP-00000012",
+                      numeroComprobante: "VENTA-12",
                       montoAbonado: "500.00",
                       faltaAntes: "1500.00",
                       faltaDespues: "1000.00",

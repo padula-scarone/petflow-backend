@@ -237,7 +237,10 @@ export type RenglonEntregadoRespuesta = {
 
 /** Documento de la respuesta del alta. */
 export type DevolucionDetalle = {
-  /** Es el `idCambio` de siempre: la misma id sirve en `/api/cambios-mercaderia`. */
+  /**
+   * Id del documento (`cambios_mercaderia`): se consulta en `GET /api/devoluciones/:idCambio`. El de una devolucion con renglones
+   * responde 409 `DEVOLUCION_CON_RENGLONES` en `GET /api/cambios-mercaderia/:idCambio` y no sale en el historial de cambios.
+   */
   idCambio: number;
   /** `DEVOLUCION-` mas `idCambio`. No se guarda: se arma al responder (ver `formatearNumeroDevolucion`). */
   numeroDevolucion: string;
