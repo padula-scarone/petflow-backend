@@ -406,7 +406,7 @@ export type CobroCalculado = {
 /** Lo que devuelve el repository tras guardar: el recibo y los fiados pendientes que le quedan al deudor, releidos. */
 export type CobroPersistido = {
   idCobroDeudor: number;
-  /** `REC-` mas el id con 8 digitos. */
+  /** `PAGO-` mas el id del cobro, sin ceros a la izquierda (ver `formatearNumeroPago`). */
   numeroRecibo: string;
   /** Instante del cobro; es tambien la `fecha_hora_pago` de los fiados que se completaron. */
   fechaHora: Date;

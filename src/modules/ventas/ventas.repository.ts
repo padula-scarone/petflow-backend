@@ -3,6 +3,7 @@ import { convertirFechaHorarioEntrega, type FechaHorarioEntrega } from "../../sh
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto, textoAFechaCalendario } from "../../shared/fecha-calendario.js";
 import { textoAHoraDelDia } from "../../shared/hora-del-dia.js";
+import { formatearNumeroVenta } from "../../shared/numeracion-comprobantes.js";
 import { convertirRenglonCobroLeido, SELECCION_RENGLON_COBRO } from "../../shared/pagos-fiado.js";
 import { prisma } from "../../shared/prisma.js";
 import {
@@ -279,7 +280,7 @@ export async function registrarVentaAtomica(
     // Toda venta emite comprobante al instante (ticket de pago o ticket de deuda).
     // Depende del id, así que se asigna después del insert, dentro de la misma transacción:
     // si algo falla, hace rollback y nunca queda una venta sin comprobante.
-    const numeroComprobante = formatearComprobante(venta.idVenta);
+    const numeroComprobante = formatearNumeroVenta(venta.idVenta);
     await tx.venta.update({
       where: { idVenta: venta.idVenta },
       data: { numeroComprobante },
@@ -1183,14 +1184,6 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
 }
 
 // --- UTILIDADES ---
-
-/**
- * Arma el número de comprobante a partir del id de la venta.
- * @example formatearComprobante(1) // "CMP-00000001"
- */
-function formatearComprobante(idVenta: number): string {
-  return `CMP-${String(idVenta).padStart(8, "0")}`;
-}
 
 // Conversiones desde Decimal de Prisma a enteros internos
 /** Pesos (decimal de BD) a centavos enteros. */

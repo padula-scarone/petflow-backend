@@ -102,7 +102,7 @@ export type AnulacionDeRenglon = {
 export type PagoFiado = {
   /** Nulo solo en la linea sintetica de un fiado liquidado con Liquidar Fiado, que no deja renglones de cobro. */
   idCobroDeudor: number | null;
-  /** Numero del recibo (`REC-` y 8 digitos); nulo en la linea sintetica. */
+  /** Numero del recibo, tal como esta guardado (los nuevos son `PAGO-` mas el id del cobro); nulo en la linea sintetica. */
   numeroRecibo: string | null;
   /** Instante del cobro, en ISO 8601 (en la linea sintetica, el de `fecha_hora_pago` de la venta). */
   fechaHora: string;
