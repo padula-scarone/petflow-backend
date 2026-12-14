@@ -781,7 +781,9 @@ Es el **paso 3 de 3** de la reforma de cobros anulables (RF-VENTAS-14). `POST /a
 
 ## Verificación y deuda de #87
 - **Hecho (sin base ni servidor):** `prisma validate` (carga `.env` por `prisma.config.ts`, sin conectarse) y `tsc --noEmit`; scripts en memoria con `tsx` (fuera del repo, sin leer `.env`): el recibo de cuatro cobros da el mismo texto antes y después de extraer la suma; el listado con controller, service, repository y cliente de Prisma reales sobre un `pg` falso (cobro activo, anulado y activo con parte revertida, paginación, 404, 400 y conteo de sentencias); y la carga de `openapi.ts`.
-- **Sin probar:** contra la base y por HTTP (SQL real, tiempos, Swagger). El router no se cargó (exige `JWT_SECRETO`): la ruta, su orden y sus roles se verificaron leyendo el código.
+- **QA (14/12):** por HTTP, con servidor local contra la base, solo lectura y con rol GESTOR_COMERCIAL: 29 cobros iguales a su recibo, ninguno faltante, paginación, 404, 400, 401 y `/cobros/cobros`. La lista tardó unos 1,9 s con 18 filas desde la PC de desarrollo.
+- **Sin probar contra datos reales:** cobro `ACTIVO` con parte revertida (no hay ninguno). Tampoco Swagger, los roles VENDEDOR y GERENTE, ni Render.
+- **Advertencia de `pg`:** en esa corrida apareció un `DeprecationWarning` (`client.query()` llamado mientras el cliente ya ejecutaba otra consulta); no se determinó qué pedido la dispara.
 - **Deuda:** sin tests automáticos.
 - **SSOT:** el CUB 1.5 y RF-VENTAS-13 no describen un listado de cobros. Texto propuesto (no se agregó nada sin autorización de Nahuel): "Cobros de un deudor: la ficha del deudor lista todos sus cobros, activos y anulados, del más nuevo al más antiguo, con número de recibo, fecha, estado, total cobrado y total revertido, con paginación Server-Side. Lo cobrado con Liquidar Fiado no figura. Roles: Vendedor, Gestor Comercial y Gerente; no exige caja abierta."
 
