@@ -78,6 +78,16 @@ function formatearImporte(importe: Decimal): string {
   return redondearAMoneda(importe).toFixed(2);
 }
 
+/**
+ * Suma exacta, con `Decimal` y sin pasar por `number`, de los montos finales de los pagos de un cobro (o de sus
+ * reversiones). Es la unica definicion de ese total: asi no puede diferir entre las lecturas que lo muestran.
+ * @param movimientos Pagos o reversiones de un cobro.
+ * @returns La suma sin redondear; 0 si no hay movimientos.
+ */
+export function sumarMontosFinales(movimientos: ReadonlyArray<{ montoFinal: Decimal }>): Decimal {
+  return movimientos.reduce((suma, movimiento) => suma.plus(movimiento.montoFinal), new Decimal(0));
+}
+
 // --- LISTADO DE DEUDORES CON SALDO ---
 
 /**
@@ -515,7 +525,8 @@ export function armarReciboCobro(idCobroDeudor: number, cobro: CobroLeido | null
     throw crearErrorCobroNoEncontrado(idCobroDeudor);
   }
 
-  const totalCobrado = cobro.pagos.reduce((suma, pago) => suma.plus(pago.montoFinal), new Decimal(0));
+  // El total es el original del cobro: lo revertido no se descuenta, va aparte en cada pago
+  const totalCobrado = sumarMontosFinales(cobro.pagos);
   const limiteAnulacion = calcularLimiteAnulacionCobro(cobro.fechaHora, cobro.estado, LIMITE_MINUTOS_ANULACION);
 
   return {
