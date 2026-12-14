@@ -2797,6 +2797,43 @@ const fiadosSaldadosConsultados = {
   required: ["exito", "fiados", "paginacion"],
 };
 
+// --- COBROS DE UN DEUDOR ---
+// Los parámetros son los de los fiados saldados (`parametrosFiadosSaldados`): la ruta valida con esos mismos esquemas Zod
+
+/** Respuesta exitosa de `GET /api/cuentas-corrientes/{idDeudor}/cobros` (ver `ConsultarCobrosDeudorResponse`). */
+const cobrosDeudorConsultados = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    cobros: {
+      type: "array",
+      description: "Cobros del deudor, activos y anulados, del más nuevo al más antiguo (`fechaHora` e `idCobroDeudor` descendentes)",
+      items: {
+        type: "object",
+        properties: {
+          idCobroDeudor: { type: "integer", example: 9, description: "Sirve para consultar el recibo del cobro" },
+          numeroRecibo: { type: "string", nullable: true, example: "REC-00000009" },
+          fechaHora: { type: "string", format: "date-time", description: "Instante del cobro (ISO 8601)" },
+          estado: { type: "string", enum: ["ACTIVO", "ANULADO"], example: "ACTIVO" },
+          totalCobrado: {
+            type: "string",
+            example: "3000.30",
+            description: "Suma de los montos finales de los pagos del cobro, con recargos o descuentos. Es el original: no descuenta lo revertido",
+          },
+          totalRevertido: {
+            type: "string",
+            example: "500.30",
+            description: "Suma de los montos finales revertidos de esos pagos (`0.00` si nada). Un cobro `ACTIVO` puede tener una parte revertida",
+          },
+        },
+        required: ["idCobroDeudor", "numeroRecibo", "fechaHora", "estado", "totalCobrado", "totalRevertido"],
+      },
+    },
+    paginacion: cuentasCorrientesConsultadas.properties.paginacion,
+  },
+  required: ["exito", "cobros", "paginacion"],
+};
+
 /** Error de validación (400) del id de ruta del estado de cuenta: mismo formato que el resto, con el mensaje propio de la ruta. */
 const errorValidacionEstadoCuenta = {
   ...errorValidacion,
@@ -2995,7 +3032,7 @@ const parametroIdCobroDeudor = {
   name: "idCobroDeudor",
   in: "path",
   required: true,
-  description: `Id del cobro: entero positivo (máximo ${ID_COBRO_DEUDOR_MAXIMO}), por ejemplo el \`idCobroDeudor\` de un pago de la ficha del deudor o del 201 del cobro.`,
+  description: `Id del cobro: entero positivo (máximo ${ID_COBRO_DEUDOR_MAXIMO}), por ejemplo el \`idCobroDeudor\` de un pago de la ficha del deudor, del listado de sus cobros o del 201 del cobro.`,
   schema: (esquemaConsultaCobro.properties ?? {}).idCobroDeudor,
 };
 
@@ -4854,7 +4891,7 @@ export const openapiDocument = {
           "el usuario que cobró, los fiados cubiertos (`idVenta`, `numeroComprobante`, lo aplicado a cada uno y los datos de envío de su venta: " +
           "`modalidadEntrega`, `direccionEnvio`, `destinatarioEnvio`, `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos todos menos la modalidad con retiro o si no se cargaron), los pagos " +
           "(medio, monto base, recargo o descuento, monto final, y monto recibido y vuelto si es efectivo) y el `totalCobrado` (suma de los montos finales). " +
-          "El `idCobroDeudor` sale de `pagos[]` de la ficha del deudor o del 201 del cobro. " +
+          "El `idCobroDeudor` sale de `pagos[]` de la ficha del deudor, del listado `GET /api/cuentas-corrientes/{idDeudor}/cobros` o del 201 del cobro. " +
           "Además trae el estado del cobro (`cobro.estado`, `cobro.anulacion` y `cobro.fechaHoraLimiteAnulacion`), el estado y la auditoría de cada fiado cubierto " +
           "(`fiados[].estado` y `fiados[].anulacion`) y lo revertido por medio (`pagos[].montoBaseRevertido` y `montoFinalRevertido`). " +
           "Un cobro ya no es inmutable, por eso se lee en una sola transacción de lectura repetible. " +
@@ -5032,6 +5069,37 @@ export const openapiDocument = {
       },
     },
     "/api/cuentas-corrientes/{idDeudor}/cobros": {
+      get: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Cobros de un deudor (paginado)",
+        description:
+          "Los cobros del deudor, `ACTIVO` y `ANULADO`, del más nuevo al más antiguo (`fechaHora` descendente, desempate por `idCobroDeudor` descendente). " +
+          "Cada cobro es una fila, aunque haya pagado varios fiados. " +
+          "`totalCobrado` es la suma de los montos finales de sus pagos (el original, sin descontar lo revertido) y `totalRevertido` la de sus reversiones " +
+          "(`0.00` si no hay); un cobro `ACTIVO` puede tener una parte revertida porque se anuló una de las ventas que pagaba. " +
+          "Lo cobrado con Liquidar Fiado (`POST /api/ventas/{idVenta}/cobro`) no aparece: no es un cobro de deudor. " +
+          "No trae datos del deudor ni de las ventas: para eso está el recibo, `GET /api/cuentas-corrientes/cobros/{idCobroDeudor}`. " +
+          "Si el deudor no existe responde 404 `DEUDOR_NO_ENCONTRADO` antes de paginar. Una página fuera de rango devuelve 200 con lista vacía y el `totalRegistros` real. " +
+          "La página y el total salen de la misma foto de la base. " +
+          "Solo lectura. Requiere sesión; pueden usarlo los tres roles (VENDEDOR, GESTOR_COMERCIAL y GERENTE) y no exige caja abierta.",
+        parameters: parametrosFiadosSaldados,
+        responses: {
+          "200": {
+            description: "Página de cobros del deudor y los metadatos de paginación",
+            content: { "application/json": { schema: cobrosDeudorConsultados } },
+          },
+          "400": {
+            description: "`idDeudor` no es un entero positivo, o `pagina` o `cantidadPorPagina` inválidos (formato o rango)",
+            content: { "application/json": { schema: errorValidacionConsulta } },
+          },
+          "404": {
+            description: "El deudor no existe (`DEUDOR_NO_ENCONTRADO`)",
+            content: { "application/json": { schema: deudorInexistente } },
+          },
+          ...respuestasProteccion,
+        },
+      },
       post: {
         tags: ["Ventas"],
         security: [{ bearerAuth: [] }],
