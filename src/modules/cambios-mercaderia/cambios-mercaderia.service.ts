@@ -1,4 +1,5 @@
 import { aDecimal, Decimal, redondearACantidad, redondearAMoneda } from "../../shared/decimal.js";
+import { formatearNumeroDevolucion } from "../../shared/numeracion-comprobantes.js";
 import { evaluarBolsaAbierta } from "../inventario/inventario.service.js";
 import {
   calcularDesplazamiento,
@@ -674,12 +675,19 @@ export function calcularLimiteModificacionCambio(fechaHora: Date, estado: Estado
   return new Date(fechaHora.getTime() + LIMITE_MINUTOS_ANULACION * MILISEGUNDOS_POR_MINUTO);
 }
 
-/** Convierte una fila del repositorio al formato de la respuesta (fechas ISO, cantidades con 3 decimales y saldo con 2). */
+/**
+ * Convierte una fila del repositorio al formato de la respuesta (fechas ISO, cantidades con 3 decimales y saldo con 2).
+ * @param fila Fila de la grilla tal como la entrega el repositorio.
+ * @returns La fila de la respuesta, con `numeroDevolucion` armado desde `idCambio`.
+ * @example convertirFilaHistorialCambio(fila).numeroDevolucion // "DEVOLUCION-7" si `fila.idCambio` es 7
+ */
 function convertirFilaHistorialCambio(fila: FilaHistorialCambio): CambioHistorial {
   const limiteModificacion = calcularLimiteModificacionCambio(fila.fechaHora, fila.estado);
 
   return {
     idCambio: fila.idCambio,
+    // No hay columna: se arma al responder porque sale entero de `idCambio`
+    numeroDevolucion: formatearNumeroDevolucion(fila.idCambio),
     fechaHora: fila.fechaHora.toISOString(),
     estado: fila.estado,
     fechaHoraLimiteModificacion: limiteModificacion === null ? null : limiteModificacion.toISOString(),
@@ -740,6 +748,8 @@ export async function consultarCambio(consulta: ConsultarCambioInput): Promise<C
  * `ventaVinculada` pasa tal cual lo leído: además del id y el comprobante trae los datos de envío de la venta
  * (modalidad, dirección, destinatario, fecha y horario de entrega), y sigue en `null` si el cambio es aislado.
  * @param cambio Cambio tal como lo entrega el repositorio.
+ * @returns El cambio completo de la respuesta, con `numeroDevolucion` armado desde `idCambio`.
+ * @example construirDetalleCambio(cambioLeido).numeroDevolucion // "DEVOLUCION-7" si `cambioLeido.idCambio` es 7
  */
 export function construirDetalleCambio(cambio: CambioDetalleLeido): CambioDetalle {
   const { productoDevuelto, productoStockIngresado, productoEntregado, medioPago, montoReembolsado } = cambio;
@@ -753,6 +763,8 @@ export function construirDetalleCambio(cambio: CambioDetalleLeido): CambioDetall
 
   return {
     idCambio: cambio.idCambio,
+    // No hay columna: se arma al responder porque sale entero de `idCambio`
+    numeroDevolucion: formatearNumeroDevolucion(cambio.idCambio),
     fechaHora: cambio.fechaHora.toISOString(),
     estado: cambio.estado,
     fechaHoraLimiteModificacion: limiteModificacion === null ? null : limiteModificacion.toISOString(),

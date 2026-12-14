@@ -1,4 +1,5 @@
 import { Decimal } from "../../shared/decimal.js";
+import { formatearNumeroDevolucion } from "../../shared/numeracion-comprobantes.js";
 import { crearErrorCambioNoEncontrado } from "../cambios-mercaderia/cambios-mercaderia.errors.js";
 import { calcularLimiteModificacionCambio } from "../cambios-mercaderia/cambios-mercaderia.service.js";
 import {
@@ -95,6 +96,8 @@ function construirMensajeAlta(saldoNeto: Decimal): string {
  * Arma el documento de la respuesta a partir de lo releido. Todo el calculo es con Decimal exacto: los totales salen
  * de sumar los renglones guardados, no de recalcular con precios que pueden cambiar despues.
  * @param documento Documento tal como lo entrega el repositorio.
+ * @returns El documento de la respuesta del alta, con `numeroDevolucion` armado desde `idCambio`.
+ * @example construirDetalleDevolucion(documento).numeroDevolucion // "DEVOLUCION-90" si `documento.idCambio` es 90
  */
 export function construirDetalleDevolucion(documento: DevolucionDetalleLeida): DevolucionDetalle {
   const valorDevuelto = documento.renglonesDevueltos.reduce(
@@ -111,6 +114,8 @@ export function construirDetalleDevolucion(documento: DevolucionDetalleLeida): D
 
   return {
     idCambio: documento.idCambio,
+    // No hay columna: se arma al responder porque sale entero de `idCambio`
+    numeroDevolucion: formatearNumeroDevolucion(documento.idCambio),
     fechaHora: documento.fechaHora.toISOString(),
     estado: documento.estado,
     tipo: determinarTipoDevolucion(documento.renglonesDevueltos.map((renglon) => renglon.resolucion)),
@@ -230,10 +235,17 @@ export function calcularFiltroHistorialDevoluciones(
   };
 }
 
-/** Convierte una fila del repositorio al formato de la respuesta: importes con 2 decimales y el tipo y el sentido derivados. */
+/**
+ * Convierte una fila del repositorio al formato de la respuesta: importes con 2 decimales y el tipo y el sentido derivados.
+ * @param fila Fila del historial tal como la entrega el repositorio.
+ * @returns La fila de la respuesta, con `numeroDevolucion` armado desde `idCambio`.
+ * @example convertirFilaHistorial(fila).numeroDevolucion // "DEVOLUCION-90" si `fila.idCambio` es 90
+ */
 function convertirFilaHistorial(fila: FilaHistorialDevolucion): DevolucionHistorial {
   return {
     idCambio: fila.idCambio,
+    // No hay columna: se arma al responder porque sale entero de `idCambio`
+    numeroDevolucion: formatearNumeroDevolucion(fila.idCambio),
     fechaHora: fila.fechaHora.toISOString(),
     estado: fila.estado,
     fechaHoraLimiteModificacion: construirLimiteModificacion(fila.fechaHora, fila.estado),
@@ -329,6 +341,8 @@ export async function consultarDevolucion(consulta: ConsultarDevolucionInput): P
  * detalle (`GET /api/devoluciones/:idCambio`) y la anulacion, que responde con el mismo documento ya ANULADO.
  * Los totales salen de sumar los renglones guardados, con Decimal exacto.
  * @param documento Documento tal como lo entrega la lectura del detalle.
+ * @returns El documento de la respuesta, con `numeroDevolucion` armado desde `idCambio`.
+ * @example construirRespuestaDetalleDevolucion(documento).numeroDevolucion // "DEVOLUCION-90" si `documento.idCambio` es 90
  */
 export function construirRespuestaDetalleDevolucion(documento: DevolucionConsultadaLeida): DevolucionConsultada {
   const valorDevueltoTotal = documento.renglonesDevueltos.reduce(
@@ -342,6 +356,8 @@ export function construirRespuestaDetalleDevolucion(documento: DevolucionConsult
 
   return {
     idCambio: documento.idCambio,
+    // No hay columna: se arma al responder porque sale entero de `idCambio`
+    numeroDevolucion: formatearNumeroDevolucion(documento.idCambio),
     fechaHora: documento.fechaHora.toISOString(),
     estado: documento.estado,
     fechaHoraLimiteModificacion: construirLimiteModificacion(documento.fechaHora, documento.estado),

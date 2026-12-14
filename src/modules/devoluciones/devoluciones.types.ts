@@ -237,8 +237,13 @@ export type RenglonEntregadoRespuesta = {
 
 /** Documento de la respuesta del alta. */
 export type DevolucionDetalle = {
-  /** Es el `idCambio` de siempre: la misma id sirve en `/api/cambios-mercaderia`. */
+  /**
+   * Id del documento (`cambios_mercaderia`): se consulta en `GET /api/devoluciones/:idCambio`. El de una devolucion con renglones
+   * responde 409 `DEVOLUCION_CON_RENGLONES` en `GET /api/cambios-mercaderia/:idCambio` y no sale en el historial de cambios.
+   */
   idCambio: number;
+  /** `DEVOLUCION-` mas `idCambio`. No se guarda: se arma al responder (ver `formatearNumeroDevolucion`). */
+  numeroDevolucion: string;
   fechaHora: string;
   estado: "ACTIVO" | "ANULADO";
   tipo: TipoDevolucion;
@@ -364,6 +369,8 @@ export type DevolucionConsultadaLeida = {
 /** Una fila del historial en la respuesta. Importes como texto con 2 decimales. */
 export type DevolucionHistorial = {
   idCambio: number;
+  /** `DEVOLUCION-` mas `idCambio`. No se guarda: se arma al responder (ver `formatearNumeroDevolucion`). */
+  numeroDevolucion: string;
   fechaHora: string;
   estado: EstadoDevolucion;
   /** Hasta cuando se puede anular: `fechaHora` mas el plazo de anulacion (ISO 8601); nulo si el documento esta ANULADO. */
@@ -401,6 +408,8 @@ export type ConsultarHistorialDevolucionesResponse = {
 /** Documento de la respuesta del detalle. */
 export type DevolucionConsultada = {
   idCambio: number;
+  /** `DEVOLUCION-` mas `idCambio`. No se guarda: se arma al responder (ver `formatearNumeroDevolucion`). */
+  numeroDevolucion: string;
   fechaHora: string;
   estado: EstadoDevolucion;
   /** Hasta cuando se puede anular: `fechaHora` mas el plazo de anulacion (ISO 8601); nulo si el documento esta ANULADO. */

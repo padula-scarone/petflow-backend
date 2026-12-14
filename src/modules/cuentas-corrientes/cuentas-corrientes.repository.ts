@@ -2,6 +2,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { convertirFechaHorarioEntrega, SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto } from "../../shared/fecha-calendario.js";
+import { formatearNumeroPago } from "../../shared/numeracion-comprobantes.js";
 import { convertirRenglonCobroLeido, SELECCION_RENGLON_COBRO } from "../../shared/pagos-fiado.js";
 import { prisma } from "../../shared/prisma.js";
 import {
@@ -528,11 +529,6 @@ function convertirFiadoConPagosLeido(fiado: FiadoConPagosDePrisma): FiadoConPago
 /** Funcion de calculo que inyecta el service: recibe lo leido (con los fiados ya bloqueados) y devuelve el cobro calculado. */
 type CalcularCobro = (lectura: LecturaCobro) => CobroCalculado;
 
-/** Arma el numero de recibo a partir del id del cobro. @example formatearRecibo(1) // "REC-00000001" */
-function formatearRecibo(idCobroDeudor: number): string {
-  return `REC-${String(idCobroDeudor).padStart(8, "0")}`;
-}
-
 /**
  * Registra el cobro de uno o varios fiados de un deudor en una unica transaccion.
  * Es la unica capa que toca Prisma en esta accion. Si algo falla (usuario, deudor, fiado, monto, medio, caja, BD)
@@ -650,7 +646,7 @@ export async function registrarCobroAtomico(input: RegistrarCobroInput, calcular
 
         // El recibo depende del id, asi que se asigna despues del insert, dentro de la misma transaccion:
         // si algo falla hace rollback y nunca queda un cobro sin recibo
-        const numeroRecibo = formatearRecibo(cobro.idCobroDeudor);
+        const numeroRecibo = formatearNumeroPago(cobro.idCobroDeudor);
         await transaccion.cobroDeudor.update({
           where: { idCobroDeudor: cobro.idCobroDeudor },
           data: { numeroRecibo },
