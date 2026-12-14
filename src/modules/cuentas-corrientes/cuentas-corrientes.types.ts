@@ -15,6 +15,8 @@ import type { MedioPagoVigente, PagoCobroCalculado } from "../ventas/ventas.type
 import type {
   anularCobroCuerpoSchema,
   consultarCobroSchema,
+  consultarCobrosDeudorConsultaSchema,
+  consultarCobrosDeudorParametrosSchema,
   consultarCuentasCorrientesSchema,
   consultarEstadoCuentaSchema,
   consultarFiadosSaldadosConsultaSchema,
@@ -32,6 +34,10 @@ export type ConsultarEstadoCuentaInput = z.infer<typeof consultarEstadoCuentaSch
 
 /** Entrada de `GET /api/cuentas-corrientes/:idDeudor/fiados-saldados`: el deudor de la ruta y la paginación de la query. */
 export type ConsultarFiadosSaldadosInput = ConsultarEstadoCuentaInput & z.infer<typeof consultarFiadosSaldadosConsultaSchema>;
+
+/** Entrada de `GET /api/cuentas-corrientes/:idDeudor/cobros`: el deudor de la ruta y la paginación de la query. */
+export type ConsultarCobrosDeudorInput = z.infer<typeof consultarCobrosDeudorParametrosSchema> &
+  z.infer<typeof consultarCobrosDeudorConsultaSchema>;
 
 // --- DATOS DE LA BASE ---
 
@@ -280,6 +286,51 @@ export type FiadoSaldado = {
 export type ConsultarFiadosSaldadosResponse = {
   exito: true;
   fiados: FiadoSaldado[];
+  paginacion: PaginacionCuentasCorrientes;
+};
+
+// ===== COBROS DE UN DEUDOR =====
+
+/** Un cobro tal como lo lee el listado de cobros de un deudor: lo que muestra la fila y los importes de sus dos totales. */
+export type CobroDeDeudorLeido = {
+  idCobroDeudor: number;
+  /** La columna es nullable: se informa tal cual esta guardada. */
+  numeroRecibo: string | null;
+  fechaHora: Date;
+  estado: EstadoCobro;
+  /** Montos finales originales de los pagos del cobro. */
+  pagos: Array<{ montoFinal: Decimal }>;
+  /** Montos finales de las reversiones de todos sus pagos, en una sola lista; vacia si no se revirtio nada. */
+  reversiones: Array<{ montoFinal: Decimal }>;
+};
+
+/** Una pagina de cobros de un deudor con el total, o `null` si el deudor no existe (el service decide el 404). */
+export type PaginaCobrosDeudorLeida = {
+  cobros: CobroDeDeudorLeido[];
+  /** Total de cobros del deudor, activos y anulados, sin paginar. */
+  totalRegistros: number;
+} | null;
+
+/** Un cobro en el listado. No lleva datos del deudor ni de las ventas. Los importes van como texto con 2 decimales. */
+export type CobroDeDeudor = {
+  idCobroDeudor: number;
+  numeroRecibo: string | null;
+  /** Instante del cobro, en ISO 8601. */
+  fechaHora: string;
+  estado: EstadoCobro;
+  /** Suma de los montos finales de los pagos del cobro: el original, sin descontar lo revertido. */
+  totalCobrado: string;
+  /** Suma de los montos finales revertidos (`"0.00"` si nada). Un cobro `ACTIVO` puede tener una parte revertida. */
+  totalRevertido: string;
+};
+
+/**
+ * Respuesta exitosa de `GET /api/cuentas-corrientes/:idDeudor/cobros`.
+ * Orden: `fechaHora` e `idCobroDeudor` descendentes. Una página fuera de rango devuelve `cobros` vacío.
+ */
+export type ConsultarCobrosDeudorResponse = {
+  exito: true;
+  cobros: CobroDeDeudor[];
   paginacion: PaginacionCuentasCorrientes;
 };
 

@@ -109,6 +109,20 @@ export const consultarFiadosSaldadosConsultaSchema = z.object({
   cantidadPorPagina: enteroDesdeTexto(1, CANTIDAD_POR_PAGINA_MAXIMA).default(CANTIDAD_POR_PAGINA_PREDETERMINADA),
 });
 
+// ===== COBROS DE UN DEUDOR =====
+
+/**
+ * Contrato de entrada del parametro de ruta de `GET /api/cuentas-corrientes/:idDeudor/cobros`: el mismo de los fiados saldados
+ * (se reutiliza para que el tope del id no pueda divergir entre las rutas del modulo).
+ */
+export const consultarCobrosDeudorParametrosSchema = consultarFiadosSaldadosParametrosSchema;
+
+/**
+ * Contrato de entrada de la query de `GET /api/cuentas-corrientes/:idDeudor/cobros`: la misma paginacion de los fiados saldados
+ * (`pagina` y `cantidadPorPagina`, opcionales), para que las dos pestañas de la ficha del deudor paginen igual.
+ */
+export const consultarCobrosDeudorConsultaSchema = consultarFiadosSaldadosConsultaSchema;
+
 // ===== RECIBO DE UN COBRO =====
 
 /** Tope de `idCobroDeudor`: maximo de una columna integer de PostgreSQL (mas alla, la base fallaria con 500 en lugar de dar 404). */

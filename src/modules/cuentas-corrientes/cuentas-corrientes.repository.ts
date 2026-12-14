@@ -34,6 +34,7 @@ import type {
   LecturaAnulacionCobro,
   LecturaCobro,
   OrdenCuentasCorrientes,
+  PaginaCobrosDeudorLeida,
   PaginaCuentasCorrientes,
   PaginaFiadosSaldadosLeida,
   RegistrarCobroInput,
@@ -88,6 +89,19 @@ type FiadoConPagosDePrisma = Prisma.VentaGetPayload<{ select: typeof SELECCION_F
  * y el cobro responde 409 `COBRO_SIMULTANEO` sin haber guardado nada.
  */
 const TIEMPO_MAXIMO_TRANSACCION_COBRO_MS = 5000;
+
+/**
+ * Tiempo maximo de la transaccion del listado de cobros de un deudor, en milisegundos. Son 8 sentencias en serie (con `BEGIN` y
+ * `COMMIT`): a unos 240 a 300 ms por viaje rondan los 2 s, y con latencia alta los 5 s predeterminados de Prisma ya dieron 500
+ * (`P2028`) en otras lecturas del proyecto. No bloquea filas: un limite largo solo retiene la conexion.
+ */
+const TIEMPO_MAXIMO_TRANSACCION_COBROS_DEUDOR_MS = 15_000;
+
+/**
+ * Cuanto espera el listado de cobros una conexion libre para empezar (`maxWait`), en milisegundos. Es mas que los 2 s
+ * predeterminados porque abrir una conexion fria contra Supabase ya consume cerca de 1,2 s.
+ */
+const ESPERA_MAXIMA_TRANSACCION_COBROS_DEUDOR_MS = 10_000;
 
 /** Columnas que se leen de un deudor: las cuatro que devuelve la API. Copia local de la de `deudores.repository.ts` (deuda técnica: duplicación mínima). */
 const SELECCION_DEUDOR = {
@@ -831,6 +845,74 @@ export async function buscarCobroPorId(idCobroDeudor: number): Promise<CobroLeid
       montoFinalRevertido: pago.reversiones.reduce((suma, reversion) => suma.plus(aDecimal(reversion.montoFinal)), new Decimal(0)),
     })),
   };
+}
+
+// ===== COBROS DE UN DEUDOR =====
+
+/**
+ * Lee una pagina de los cobros de un deudor (activos y anulados) y el total, con el deudor, en una sola foto de la base
+ * (`RepeatableRead`). Es solo lectura.
+ * Primero se busca el deudor y, si no existe, se corta ahi: no se pagina nada (el service responde 404 `DEUDOR_NO_ENCONTRADO`).
+ * Es una fila por cobro, aunque haya pagado varios fiados: no se leen sus renglones ni sus ventas. Los pagos y sus reversiones
+ * van anidados en el `select`, y el motor los pide con una sentencia cada uno para toda la pagina, sin consulta por fila.
+ * Orden fijo: `fechaHora` descendente con desempate por `idCobroDeudor` descendente (sin desempate la paginacion podria repetir
+ * o saltarse cobros del mismo instante).
+ * @param idDeudor Id del deudor, ya validado.
+ * @param desplazamiento Cantidad de filas a saltar.
+ * @param cantidadPorPagina Cantidad maxima de filas a devolver.
+ * @returns La pagina y el total, o `null` si el deudor no existe.
+ */
+export async function buscarCobrosDeudor(
+  idDeudor: number,
+  desplazamiento: number,
+  cantidadPorPagina: number,
+): Promise<PaginaCobrosDeudorLeida> {
+  return prisma.$transaction(
+    async (transaccion) => {
+      const deudor = await transaccion.deudor.findUnique({ where: { idDeudor }, select: { idDeudor: true } });
+      if (deudor === null) {
+        return null;
+      }
+
+      // La misma condicion para la pagina y para el total: asi no pueden contar cosas distintas
+      const condicion = { idDeudor } satisfies Prisma.CobroDeudorWhereInput;
+      const cobros = await transaccion.cobroDeudor.findMany({
+        where: condicion,
+        orderBy: [{ fechaHora: "desc" }, { idCobroDeudor: "desc" }],
+        skip: desplazamiento,
+        take: cantidadPorPagina,
+        select: {
+          idCobroDeudor: true,
+          numeroRecibo: true,
+          fechaHora: true,
+          estado: true,
+          pagos: { select: { montoFinal: true, reversiones: { select: { montoFinal: true } } } },
+        },
+      });
+      const totalRegistros = await transaccion.cobroDeudor.count({ where: condicion });
+
+      // Lo leido (Decimal de Prisma) se pasa al Decimal aislado para que el service sume con aritmetica exacta
+      return {
+        cobros: cobros.map((cobro) => ({
+          idCobroDeudor: cobro.idCobroDeudor,
+          numeroRecibo: cobro.numeroRecibo,
+          fechaHora: cobro.fechaHora,
+          estado: cobro.estado,
+          pagos: cobro.pagos.map((pago) => ({ montoFinal: aDecimal(pago.montoFinal) })),
+          // Las reversiones cuelgan de cada pago: se juntan en una sola lista porque el total es del cobro, no de cada medio
+          reversiones: cobro.pagos.flatMap((pago) =>
+            pago.reversiones.map((reversion) => ({ montoFinal: aDecimal(reversion.montoFinal) })),
+          ),
+        })),
+        totalRegistros,
+      };
+    },
+    {
+      isolationLevel: "RepeatableRead",
+      timeout: TIEMPO_MAXIMO_TRANSACCION_COBROS_DEUDOR_MS,
+      maxWait: ESPERA_MAXIMA_TRANSACCION_COBROS_DEUDOR_MS,
+    },
+  );
 }
 
 // ===== ANULACION DE UN COBRO =====

@@ -26,6 +26,7 @@ import {
 import {
   anularCobroAtomico,
   buscarCobroPorId,
+  buscarCobrosDeudor,
   buscarEstadoCuentaDeudor,
   buscarFiadosSaldadosDeudor,
   buscarPaginaCuentasCorrientes,
@@ -39,7 +40,10 @@ import type {
   CobroCalculado,
   CobroLeido,
   CobroRegistrado,
+  CobroDeDeudor,
   ConsultarCobroInput,
+  ConsultarCobrosDeudorInput,
+  ConsultarCobrosDeudorResponse,
   ConsultarCobroResponse,
   ConsultarCuentasCorrientesInput,
   ConsultarCuentasCorrientesResponse,
@@ -63,6 +67,7 @@ import type {
   LecturaAnulacionCobro,
   LecturaCobro,
   OrdenCuentasCorrientes,
+  PaginaCobrosDeudorLeida,
   PaginaFiadosSaldadosLeida,
   PagoDeCobro,
   PagoDeRecibo,
@@ -587,6 +592,54 @@ export function armarReciboCobro(idCobroDeudor: number, cobro: CobroLeido | null
       }),
     ),
     totalCobrado: formatearImporte(totalCobrado),
+  };
+}
+
+// ===== COBROS DE UN DEUDOR =====
+
+/**
+ * Consulta una pagina de los cobros de un deudor, activos y anulados. Solo lectura. Lo cobrado con Liquidar Fiado no sale
+ * aca: deja `pagos_venta`, no un cobro de deudor.
+ * @param entrada Parametro de ruta y paginacion ya validados por Zod.
+ * @throws {ErrorNegocioDeudor} 404 `DEUDOR_NO_ENCONTRADO` si el deudor no existe.
+ */
+export async function consultarCobrosDeudor(entrada: ConsultarCobrosDeudorInput): Promise<ConsultarCobrosDeudorResponse> {
+  const desplazamiento = calcularDesplazamiento(entrada.pagina, entrada.cantidadPorPagina);
+  const leida = await buscarCobrosDeudor(entrada.idDeudor, desplazamiento, entrada.cantidadPorPagina);
+  return armarCobrosDeudor(entrada, leida);
+}
+
+/**
+ * Arma la respuesta de los cobros de un deudor a partir de lo leido, sin acceder a la base ni al reloj (es pura a proposito).
+ * Los dos totales salen de `sumarMontosFinales`, la misma suma del recibo: `totalCobrado` es lo que se cobro en su momento
+ * (no descuenta lo revertido, que va aparte en `totalRevertido`). El orden de las filas es el del repository.
+ * @param entrada Parametro de ruta y paginacion (para el 404 y para los metadatos).
+ * @param leida La pagina leida, o `null` si el deudor no existe.
+ * @throws {ErrorNegocioDeudor} 404 `DEUDOR_NO_ENCONTRADO` si el deudor no existe.
+ */
+export function armarCobrosDeudor(entrada: ConsultarCobrosDeudorInput, leida: PaginaCobrosDeudorLeida): ConsultarCobrosDeudorResponse {
+  if (leida === null) {
+    throw crearErrorDeudorNoEncontrado(entrada.idDeudor);
+  }
+
+  return {
+    exito: true,
+    cobros: leida.cobros.map(
+      (cobro): CobroDeDeudor => ({
+        idCobroDeudor: cobro.idCobroDeudor,
+        numeroRecibo: cobro.numeroRecibo,
+        fechaHora: cobro.fechaHora.toISOString(),
+        estado: cobro.estado,
+        totalCobrado: formatearImporte(sumarMontosFinales(cobro.pagos)),
+        totalRevertido: formatearImporte(sumarMontosFinales(cobro.reversiones)),
+      }),
+    ),
+    paginacion: {
+      pagina: entrada.pagina,
+      cantidadPorPagina: entrada.cantidadPorPagina,
+      totalRegistros: leida.totalRegistros,
+      totalPaginas: calcularTotalPaginas(leida.totalRegistros, entrada.cantidadPorPagina),
+    },
   };
 }
 
