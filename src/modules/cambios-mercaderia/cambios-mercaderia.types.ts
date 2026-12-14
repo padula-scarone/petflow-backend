@@ -322,6 +322,8 @@ export type PaginaHistorialCambios = {
 /** Fila de la grilla de historial en la respuesta. Cantidades como texto con 3 decimales y saldo con 2. */
 export type CambioHistorial = {
   idCambio: number;
+  /** `DEVOLUCION-` mas `idCambio`. No se guarda: se arma al responder (ver `formatearNumeroDevolucion`). */
+  numeroDevolucion: string;
   /** Fecha y hora en formato ISO 8601. */
   fechaHora: string;
   estado: EstadoCambioHistorial;
@@ -464,6 +466,8 @@ export type ArticuloEntregadoDetalle = {
  */
 export type CambioDetalle = {
   idCambio: number;
+  /** `DEVOLUCION-` mas `idCambio`. No se guarda: se arma al responder (ver `formatearNumeroDevolucion`). */
+  numeroDevolucion: string;
   /** Fecha y hora en formato ISO 8601. */
   fechaHora: string;
   estado: EstadoCambioHistorial;
