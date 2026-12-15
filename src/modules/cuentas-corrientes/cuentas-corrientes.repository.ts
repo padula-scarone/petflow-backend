@@ -370,19 +370,33 @@ export async function buscarPaginaCuentasCorrientes(
   };
 }
 
+// --- CONDICION DE LOS COBROS DE UN DEUDOR ---
+
+/**
+ * Que cobros son de un deudor: todos, activos y anulados. La comparten la cantidad de la ficha y la pagina y el total del
+ * listado de cobros, para que esos numeros no puedan contar cosas distintas. Lo cobrado con Liquidar Fiado queda afuera
+ * porque va a `pagos_venta` y no crea un cobro de deudor.
+ * @param idDeudor Id del deudor, ya validado.
+ */
+function construirCondicionCobrosDeudor(idDeudor: number) {
+  return { idDeudor } satisfies Prisma.CobroDeudorWhereInput;
+}
+
 // --- ESTADO DE CUENTA DE UN DEUDOR ---
 
 /**
  * Lee un deudor y sus fiados pendientes con lo ya cobrado de cada uno, en una sola foto de la base (`RepeatableRead`).
  * Un fiado es una venta `PENDIENTE_PAGO` con ese deudor: las `COMPLETADA` y las `ANULADA` no cuentan.
  * Los cobros de cada fiado (con su recibo, fecha, estado y medios, anulados incluidos) van en el mismo `select` de la venta
- * (sin consulta por fila). Suma la cantidad de fiados ya saldados del deudor (ventas `COMPLETADA`), en la misma foto.
+ * (sin consulta por fila). Suma la cantidad de fiados ya saldados del deudor (ventas `COMPLETADA`) y la de sus cobros
+ * (activos y anulados), en la misma foto.
  * Orden fijo: del más viejo al más nuevo (`fechaHora` ascendente, desempate por `idVenta` ascendente).
  * @param idDeudor Id del deudor, ya validado.
- * @returns El deudor (o `null` si no existe: el service decide el 404), sus fiados pendientes y cuántos fiados saldó.
+ * @returns El deudor (o `null` si no existe: el service decide el 404), sus fiados pendientes, cuántos fiados saldó y
+ * cuántos cobros tiene.
  */
 export async function buscarEstadoCuentaDeudor(idDeudor: number): Promise<EstadoCuentaLeido> {
-  const [deudor, fiados, cantidadFiadosSaldados] = await prisma.$transaction(
+  const [deudor, fiados, cantidadFiadosSaldados, cantidadCobros] = await prisma.$transaction(
     [
       prisma.deudor.findUnique({ where: { idDeudor }, select: SELECCION_DEUDOR }),
       prisma.venta.findMany({
@@ -392,11 +406,13 @@ export async function buscarEstadoCuentaDeudor(idDeudor: number): Promise<Estado
       }),
       // Una venta ANULADA no es COMPLETADA, asi que no cuenta como saldada
       prisma.venta.count({ where: { idDeudor, estado: "COMPLETADA" } }),
+      // Para la ficha: la misma condicion que el listado de cobros, asi coincide con su `totalRegistros`
+      prisma.cobroDeudor.count({ where: construirCondicionCobrosDeudor(idDeudor) }),
     ],
     { isolationLevel: "RepeatableRead" },
   );
 
-  return { deudor, fiados: fiados.map(convertirFiadoConPagosLeido), cantidadFiadosSaldados };
+  return { deudor, fiados: fiados.map(convertirFiadoConPagosLeido), cantidadFiadosSaldados, cantidadCobros };
 }
 
 // --- FIADOS SALDADOS DE UN DEUDOR ---
@@ -871,7 +887,7 @@ export async function buscarCobrosDeudor(
       }
 
       // La misma condicion para la pagina y para el total: asi no pueden contar cosas distintas
-      const condicion = { idDeudor } satisfies Prisma.CobroDeudorWhereInput;
+      const condicion = construirCondicionCobrosDeudor(idDeudor);
       const cobros = await transaccion.cobroDeudor.findMany({
         where: condicion,
         orderBy: [{ fechaHora: "desc" }, { idCobroDeudor: "desc" }],
