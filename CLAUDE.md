@@ -814,7 +814,8 @@ Sin cambios de base de datos, de `schema.prisma` ni de entradas. Las tres funcio
 - **Mismo criterio que el listado:** `construirCondicionCobrosDeudor` (`cuentas-corrientes.repository.ts`) la usan el conteo de la ficha y la página y el total de `GET /api/cuentas-corrientes/:idDeudor/cobros`. Son dos pedidos distintos: un cobro registrado entre ambos puede hacer que difieran.
 - **Transacción:** el conteo va en la misma `RepeatableRead` que ya lee la ficha. Es una sentencia más por consulta, también cuando responde 404.
 - **Verificación (sin base ni servidor):** `prisma validate` y `tsc --noEmit`; script en memoria con `tsx` (fuera del repo, sin leer `.env`) con controller, service, repository y cliente de Prisma reales sobre un `pg` falso, comparando contra el código de `develop`.
-- **Sin probar:** contra la base ni por HTTP.
+- **QA (15/12):** por HTTP, con servidor local contra la base, solo lectura y con rol VENDEDOR: `cantidadCobros` igual a `paginacion.totalRegistros` en los 6 deudores de la base (deudor 38: 19, con 18 anulados; deudor 31: 0), 404 y 401. La ficha del 38 tardó unos 2,9 s desde la PC de desarrollo (sin medición previa al cambio).
+- **Sin probar:** Swagger, los roles GESTOR_COMERCIAL y GERENTE, ni Render.
 - **SSOT adeudado:** el SSOT no describe este dato; se actualiza desde `petflow-workspace`, con autorización de Nahuel.
 
 # Criterio sobre el SSOT
