@@ -272,6 +272,7 @@ export function calcularEstadoCuenta(idDeudor: number, leido: EstadoCuentaLeido,
     saldo: formatearImporte(saldo),
     fiados,
     cantidadFiadosSaldados: leido.cantidadFiadosSaldados,
+    cantidadCobros: leido.cantidadCobros,
   };
 }
 

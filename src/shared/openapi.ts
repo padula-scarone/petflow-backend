@@ -2751,8 +2751,15 @@ const estadoCuentaConsultado = {
         "Cantidad de fiados ya saldados del deudor (ventas `COMPLETADA` con ese deudor; una `ANULADA` no cuenta). " +
         "Se listan con `GET /api/cuentas-corrientes/{idDeudor}/fiados-saldados`",
     },
+    cantidadCobros: {
+      type: "integer",
+      example: 4,
+      description:
+        "Cantidad de cobros del deudor, activos y anulados (lo cobrado con Liquidar Fiado no cuenta); `0` si no tiene. " +
+        "Coincide con `paginacion.totalRegistros` de `GET /api/cuentas-corrientes/{idDeudor}/cobros`",
+    },
   },
-  required: ["exito", "deudor", "saldo", "fiados", "cantidadFiadosSaldados"],
+  required: ["exito", "deudor", "saldo", "fiados", "cantidadFiadosSaldados", "cantidadCobros"],
 };
 
 // --- FIADOS SALDADOS DE UN DEUDOR ---
@@ -5071,6 +5078,7 @@ export const openapiDocument = {
           "Cada fiado trae `pagos[]`: los cobros aplicados a ese fiado (`idCobroDeudor`, `numeroRecibo`, `fechaHora`, `monto` —lo aplicado a ESE fiado—, `mediosPago`, `estado`, `fechaHoraLimiteAnulacion` y `anulacion`), por fecha ascendente, con los anulados incluidos. " +
           "`yaPagado`, `falta` y el `saldo` cuentan solo los cobros ACTIVOS: el front no debe sumar `pagos[]` a ciegas. " +
           "La respuesta trae además `cantidadFiadosSaldados` (los fiados `COMPLETADA` del deudor), que se listan en `GET /api/cuentas-corrientes/{idDeudor}/fiados-saldados`. " +
+          "También trae `cantidadCobros` (los cobros del deudor, activos y anulados), que se listan en `GET /api/cuentas-corrientes/{idDeudor}/cobros`. " +
           "Cada fiado trae además `modalidadEntrega`, `direccionEnvio`, `destinatarioEnvio`, `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta` (los mismos nombres y formato que `GET /api/ventas/{idVenta}`; todos menos la modalidad son nulos con retiro o si no se cargaron). " +
           "Solo lectura. Requiere sesión; pueden usarlo los tres roles (VENDEDOR, GESTOR_COMERCIAL y GERENTE) y no exige caja abierta.",
         parameters: [parametroIdDeudorEstadoCuenta],

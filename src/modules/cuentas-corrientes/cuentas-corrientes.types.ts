@@ -141,6 +141,8 @@ export type EstadoCuentaLeido = {
   fiados: FiadoConPagosLeido[];
   /** Ventas `COMPLETADA` del deudor (fiados ya saldados; una `ANULADA` no cuenta). Es 0 si el deudor no existe. */
   cantidadFiadosSaldados: number;
+  /** Cobros del deudor, activos y anulados. Es 0 si el deudor no existe. */
+  cantidadCobros: number;
 };
 
 // --- FIADOS SALDADOS: DATOS DE LA BASE ---
@@ -259,6 +261,8 @@ export type EstadoCuentaResponse = {
   fiados: FiadoDeEstadoCuenta[];
   /** Cantidad de fiados ya saldados del deudor (ventas `COMPLETADA` con ese deudor; una `ANULADA` no cuenta). Se listan en `fiados-saldados`. */
   cantidadFiadosSaldados: number;
+  /** Cantidad de cobros del deudor, activos y anulados (la misma que `paginacion.totalRegistros` de su listado de cobros). */
+  cantidadCobros: number;
 };
 
 // --- FIADOS SALDADOS: RESPUESTA HTTP ---
