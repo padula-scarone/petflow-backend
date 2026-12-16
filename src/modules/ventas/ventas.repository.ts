@@ -1150,6 +1150,8 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
       telefonoEnvio: true,
       notasEnvio: true,
       fechaHoraEntregado: true,
+      // Quien marco la entrega: solo el detalle lo pide, nulo si no esta marcada
+      usuarioEntregado: { select: { idUsuario: true, nombre: true } },
       // Obsoleto, pero las ventas anteriores al vínculo con deudores lo conservan
       clienteReferencia: true,
       // En el mismo select de la venta (sin consulta aparte); nulo en contado y en ventas anteriores al vínculo
@@ -1225,6 +1227,7 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
     telefonoEnvio: venta.telefonoEnvio,
     notasEnvio: venta.notasEnvio,
     fechaHoraEntregado: venta.fechaHoraEntregado,
+    usuarioEntregado: venta.usuarioEntregado,
     clienteReferencia: venta.clienteReferencia,
     deudor: venta.deudor,
     fechaEstimadaPago: fechaCalendarioATexto(venta.fechaEstimadaPago),

@@ -803,6 +803,18 @@ const ventaConsultada = {
         telefonoEnvio,
         notasEnvio,
         fechaHoraEntregado,
+        usuarioEntregado: {
+          type: "object",
+          nullable: true,
+          description:
+            "Quien marcó el envío como entregado. Nulo con `RETIRO` y mientras está pendiente; anular la venta no lo borra. " +
+            "No va en el historial",
+          properties: {
+            idUsuario: { type: "integer", example: 2 },
+            nombre: { type: "string", example: "Gestor Comercial Demo" },
+          },
+          required: ["idUsuario", "nombre"],
+        },
         clienteReferencia: {
           type: "string",
           nullable: true,
@@ -958,6 +970,7 @@ const ventaConsultada = {
         "telefonoEnvio",
         "notasEnvio",
         "fechaHoraEntregado",
+        "usuarioEntregado",
         "clienteReferencia",
         "deudor",
         "fechaEstimadaPago",
