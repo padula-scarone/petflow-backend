@@ -28,6 +28,17 @@ import {
   SENTIDO_ORDEN_PREDETERMINADO,
   TEXTO_BUSQUEDA_LONGITUD_MAXIMA as TEXTO_CUENTAS_CORRIENTES_LONGITUD_MAXIMA,
 } from "../modules/cuentas-corrientes/cuentas-corrientes.schemas.js";
+import { CODIGOS_ERROR_DESCUENTO } from "../modules/descuentos/descuentos.errors.js";
+import {
+  cambiosDescuentoSchema,
+  consultarDescuentosSchema,
+  datosDescuentoSchema,
+  descuentoParametrosSchema,
+  ID_DESCUENTO_MAXIMO,
+  NOMBRE_DESCUENTO_LONGITUD_MAXIMA,
+  PORCENTAJE_DESCUENTO_MAXIMO_EXCLUIDO,
+  PORCENTAJE_DESCUENTO_MINIMO_EXCLUIDO,
+} from "../modules/descuentos/descuentos.schemas.js";
 import { CODIGOS_ERROR_DEUDOR } from "../modules/deudores/deudores.errors.js";
 import {
   actualizarDeudorParametrosSchema,
@@ -3541,6 +3552,115 @@ function operacionEstadoProveedor(resumen: string, codigoConflicto: string) {
   };
 }
 
+// --- VENTAS: CATÁLOGO DE DESCUENTOS ---
+
+const rolesDescuentos = "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE).";
+
+const descuentoCatalogo = {
+  type: "object",
+  properties: {
+    idDescuento: { type: "integer", example: 1 },
+    nombre: { type: "string", example: "Jubilados" },
+    porcentaje: { type: "string", example: "10.00", description: "Texto con 2 decimales" },
+    estado: { type: "string", enum: ["ACTIVO", "INACTIVO"] },
+  },
+  required: ["idDescuento", "nombre", "porcentaje", "estado"],
+};
+
+/** Arma la respuesta del alta y de la edición, que solo se distinguen por el mensaje. */
+function descuentoGuardado(mensajeEjemplo: string) {
+  return {
+    type: "object",
+    properties: {
+      exito: { type: "boolean", example: true },
+      mensaje: { type: "string", example: mensajeEjemplo },
+      descuento: descuentoCatalogo,
+    },
+    required: ["exito", "mensaje", "descuento"],
+  };
+}
+
+const descuentosListados = {
+  type: "object",
+  properties: { exito: { type: "boolean", example: true }, descuentos: { type: "array", items: descuentoCatalogo } },
+  required: ["exito", "descuentos"],
+};
+
+/** Error de descuentos. `errores` solo viene en el 400 de validación y `codigo` solo en los de negocio. */
+const errorDescuento = {
+  type: "object",
+  properties: {
+    ...errorValidacion.properties,
+    mensaje: { type: "string", example: "El descuento 99 no existe" },
+    codigo: { type: "string", enum: [...CODIGOS_ERROR_DESCUENTO] },
+  },
+  required: ["exito", "mensaje"],
+};
+
+/** Respuesta de error de descuentos con su descripción. */
+function falloDescuento(descripcion: string) {
+  return { description: descripcion, content: { "application/json": { schema: errorDescuento } } };
+}
+
+// Los campos de los bodies se escriben a mano: el porcentaje tiene extremos excluidos, que OpenAPI 3.0 expresa con
+// `exclusiveMinimum: true` y no como los convierte Zod
+const camposDescuento = {
+  nombre: {
+    type: "string",
+    minLength: 1,
+    maxLength: NOMBRE_DESCUENTO_LONGITUD_MAXIMA,
+    description: "Se recortan los extremos. Único sin distinguir mayúsculas, contando los inactivos",
+  },
+  porcentaje: {
+    type: "number",
+    minimum: PORCENTAJE_DESCUENTO_MINIMO_EXCLUIDO,
+    exclusiveMinimum: true,
+    maximum: PORCENTAJE_DESCUENTO_MAXIMO_EXCLUIDO,
+    exclusiveMaximum: true,
+    description: "Mayor que 0 y menor que 100, con hasta 2 decimales",
+  },
+};
+
+const cuerpoDatosDescuento = {
+  type: "object",
+  // Los obligatorios salen del esquema Zod real
+  required: z.toJSONSchema(datosDescuentoSchema, { io: "input", target: "draft-7" }).required ?? [],
+  properties: camposDescuento,
+  example: { nombre: "Jubilados", porcentaje: 10 },
+};
+
+const cuerpoCambiosDescuento = {
+  type: "object",
+  minProperties: 1,
+  properties: {
+    ...camposDescuento,
+    estado: {
+      type: "string",
+      enum: cambiosDescuentoSchema.shape.estado.unwrap().options,
+      description: "`INACTIVO` da de baja y `ACTIVO` reactiva",
+    },
+  },
+  example: { estado: "INACTIVO" },
+};
+
+const esquemaConsultaDescuentos = z.toJSONSchema(consultarDescuentosSchema, { io: "input", target: "draft-7" });
+const parametroEstadoDescuento = {
+  name: "estado",
+  in: "query",
+  required: false,
+  description: "`ACTIVO` (por defecto), `INACTIVO` o `TODOS`.",
+  schema: (esquemaConsultaDescuentos.properties ?? {}).estado,
+};
+
+const esquemaParametrosDescuento = z.toJSONSchema(descuentoParametrosSchema, { io: "input", target: "draft-7" });
+const parametroIdDescuento = {
+  name: "idDescuento",
+  in: "path",
+  required: true,
+  description: `Id del descuento: entero positivo (máximo ${ID_DESCUENTO_MAXIMO}).`,
+  schema: (esquemaParametrosDescuento.properties ?? {}).idDescuento,
+};
+
 // --- INVENTARIO: CATÁLOGO DE PRODUCTOS ---
 
 const elementoCatalogo = {
@@ -3984,6 +4104,61 @@ export const openapiDocument = {
             description: "Medios de pago activos",
             content: { "application/json": { schema: mediosPagoListados } },
           },
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/descuentos": {
+      get: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Listar el catálogo de descuentos",
+        description: `Por nombre e id, sin paginar. ${rolesDescuentos}`,
+        parameters: [parametroEstadoDescuento],
+        responses: {
+          "200": {
+            description: "Descuentos que cumplen el filtro",
+            content: { "application/json": { schema: descuentosListados } },
+          },
+          "400": falloDescuento("`estado` inválido"),
+          ...respuestasProteccion,
+        },
+      },
+      post: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Registrar un descuento",
+        description: `Nace ACTIVO; un \`estado\` en el body se ignora. ${rolesDescuentos}`,
+        requestBody: { required: true, content: { "application/json": { schema: cuerpoDatosDescuento } } },
+        responses: {
+          "201": {
+            description: "Descuento registrado",
+            content: { "application/json": { schema: descuentoGuardado("Descuento registrado") } },
+          },
+          "400": falloDescuento("Body inválido"),
+          "409": falloDescuento("`DESCUENTO_DUPLICADO`"),
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/descuentos/{idDescuento}": {
+      patch: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Editar, dar de baja o reactivar un descuento",
+        description:
+          "Solo cambia lo que llega; hace falta al menos un campo. Pedir el estado que ya tiene responde 200. " +
+          `No existe el borrado y no se modifica ninguna venta. ${rolesDescuentos}`,
+        parameters: [parametroIdDescuento],
+        requestBody: { required: true, content: { "application/json": { schema: cuerpoCambiosDescuento } } },
+        responses: {
+          "200": {
+            description: "Descuento actualizado",
+            content: { "application/json": { schema: descuentoGuardado("Descuento actualizado") } },
+          },
+          "400": falloDescuento("`idDescuento` o body inválido"),
+          "404": falloDescuento("`DESCUENTO_NO_ENCONTRADO`"),
+          "409": falloDescuento("`DESCUENTO_DUPLICADO`"),
           ...respuestasProteccion,
         },
       },
