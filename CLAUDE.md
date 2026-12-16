@@ -881,7 +881,7 @@ Todo en `src/modules/ventas/`. Aditivo en las respuestas y en las entradas (un c
 - **Datos anteriores:** los envíos previos no anulados aparecen como PENDIENTE, ordenados por `fechaEntrega` ascendente; los que no tienen `fechaEntrega` van al final, aunque sean más viejos. No hay backfill.
 - **Deuda técnica:** `telefonoEnvio` y `notasEnvio` pueden llegar a los logs si falla el `INSERT` de Prisma, igual que la dirección (decisión de #47 y #49: solo documentarlo); no hay índice propio para el filtro ni el orden; no hay tests automáticos.
 - **Verificación sin base ni servidor:** `npm run build` y un script temporal fuera del repo sobre el código compilado (esquemas, carga desde tres órdenes de importación, service y repository con un doble de Prisma y recorrido del OpenAPI).
-- **Sin probar:** nada contra la base ni por HTTP (el `UPDATE` no se ejecutó en PostgreSQL), los roles y Swagger.
+- **Sin probar:** el 16/12/2026 se probó contra Supabase por HTTP (70 PASA, 0 FALLA, 1 no verificable). Sigue sin probar: el rol GESTOR_COMERCIAL, Swagger, marcar y anular a la vez y un fallo real del `INSERT`.
 - **SSOT adeudado:** el SSOT no describe el seguimiento de envíos; se actualiza desde `petflow-workspace`, con autorización de Nahuel. Texto propuesto: "Una venta con envío puede registrar quién lo lleva (propio o Uber), un teléfono de contacto y notas. El envío se puede marcar como entregado y quitar la marca mientras la venta no esté anulada; el historial permite ver los pendientes y los entregados."
 
 # Criterio sobre el SSOT
