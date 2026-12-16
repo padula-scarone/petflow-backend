@@ -105,6 +105,7 @@ model Usuario {
   sesionesCaja SesionCaja[]
   ventas       Venta[]
   ventasAnuladas Venta[] @relation("VentaUsuarioAnulacion")
+  ventasEntregadas Venta[] @relation("VentaUsuarioEntregado")
   cambios      CambioMercaderia[]
   cambiosAnulados CambioMercaderia[] @relation("CambioUsuarioAnulacion")
   cobrosDeudor CobroDeudor[]
@@ -270,8 +271,21 @@ model Venta {
   // Descuento del catalogo aplicado en el alta. El importe y el nombre vigente quedan copiados en descuentoManual y
   // motivoDescuento; nulo en ventas sin descuento del catalogo
   idDescuento        Int?            @map("id_descuento")
+  // Seguimiento del envio. La base exige (CHECK que Prisma no modela):
+  // ventas_tipo_envio_check: tipo_envio IN ('PROPIO','UBER');
+  // ventas_entregado_completo_check: fecha_hora_entregado e id_usuario_entregado son los dos nulos o ninguno;
+  // ventas_datos_solo_envio_check: con RETIRO, tipo, telefono, notas y fecha_hora_entregado son nulos
+  tipoEnvio          String?         @map("tipo_envio") @db.VarChar(10)
+  // Telefono y notas son datos personales: mismo trato que la direccion (no van al historial, ni a errores, ni a logs)
+  telefonoEnvio      String?         @map("telefono_envio") @db.VarChar(15)
+  notasEnvio         String?         @map("notas_envio") @db.VarChar(200)
+  // Marca de entrega del envio: nulos mientras esta pendiente. Anular la venta no los borra
+  fechaHoraEntregado DateTime?       @map("fecha_hora_entregado") @db.Timestamptz(6)
+  idUsuarioEntregado Int?            @map("id_usuario_entregado")
 
   usuario  Usuario      @relation(fields: [idUsuario], references: [idUsuario])
+  // Quien marco la entrega. Replica la FK ya aplicada a mano en la base (ON DELETE RESTRICT, ON UPDATE CASCADE)
+  usuarioEntregado Usuario? @relation("VentaUsuarioEntregado", fields: [idUsuarioEntregado], references: [idUsuario], onDelete: Restrict, onUpdate: Cascade, map: "ventas_id_usuario_entregado_fkey")
   // Quien anuló (puede ser distinto del vendedor); relación con nombre propio porque Venta ya apunta a Usuario por `usuario`
   usuarioAnulacion Usuario? @relation("VentaUsuarioAnulacion", fields: [idUsuarioAnulacion], references: [idUsuario])
   caja     SesionCaja?  @relation(fields: [idCaja], references: [idCaja])

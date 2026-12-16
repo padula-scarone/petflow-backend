@@ -89,14 +89,22 @@ import {
   ID_PRODUCTO_MAXIMO,
   ID_VENTA_MAXIMO,
   liquidarFiadoSchema,
+  marcarEntregaCuerpoSchema,
   MONTO_RECIBIDO_MAXIMO,
+  NOTAS_ENVIO_LONGITUD_MAXIMA,
   NUMERO_COMPROBANTE_LONGITUD_MAXIMA,
   PAGINA_MAXIMA,
   registrarVentaSchema,
   TEXTO_CLIENTE_LONGITUD_MAXIMA,
+  TIPOS_ENVIO,
   VALOR_MEDIO_PAGO_MIXTO,
 } from "../modules/ventas/ventas.schemas.js";
-import { CODIGO_FIADO_CON_COBROS, CODIGO_VENTA_CON_CAMBIOS } from "../modules/ventas/ventas.errors.js";
+import {
+  CODIGO_FIADO_CON_COBROS,
+  CODIGO_VENTA_ANULADA,
+  CODIGO_VENTA_CON_CAMBIOS,
+  CODIGO_VENTA_SIN_ENVIO,
+} from "../modules/ventas/ventas.errors.js";
 
 // --- ESQUEMAS REUTILIZABLES ---
 
@@ -394,7 +402,7 @@ const destinatarioEnvio = {
 
 /**
  * Fecha y horario en que el cliente quiere recibir el envío, en las respuestas (ver `FechaHorarioEntrega`). Los usan el alta,
- * el detalle y, a través de `datosEnvioVenta`, los fiados y la venta vinculada a un cambio. No van en el historial.
+ * el detalle, el historial y, a través de `datosEnvioVenta`, los fiados y la venta vinculada a un cambio.
  */
 const fechaHorarioEntrega = {
   fechaEntrega: {
@@ -423,6 +431,50 @@ const fechaHorarioEntrega = {
 
 /** Campos requeridos de `fechaHorarioEntrega`: las claves vienen siempre, con `null` si no aplican. */
 const requeridosFechaHorarioEntrega = ["fechaEntrega", "horaEntregaDesde", "horaEntregaHasta"];
+
+// --- SEGUIMIENTO DEL ENVÍO ---
+// Solo los usan las rutas de ventas. No forman parte de `datosEnvioVenta`, así que no aparecen en fiados ni en cambios.
+
+/** Quién lleva el envío, en las respuestas del alta, del detalle y del historial. */
+const tipoEnvio = {
+  type: "string",
+  enum: [...TIPOS_ENVIO, null],
+  nullable: true,
+  example: "UBER",
+  description: "Quién lleva el envío. Nulo si no se indicó, con RETIRO y en las ventas anteriores a que se registrara",
+};
+
+/** Teléfono de contacto del envío, en el alta y en el detalle. NO se devuelve en el historial (dato personal). */
+const telefonoEnvio = {
+  type: "string",
+  nullable: true,
+  example: "5493515550097",
+  description:
+    "Teléfono de contacto del envío, solo dígitos. Nulo si no se indicó, con RETIRO y en las ventas anteriores. " +
+    "Dato personal: no se devuelve en el historial ni se repite en mensajes de error",
+};
+
+/** Indicaciones para la entrega, en el alta y en el detalle. NO se devuelven en el historial (dato personal). */
+const notasEnvio = {
+  type: "string",
+  nullable: true,
+  maxLength: NOTAS_ENVIO_LONGITUD_MAXIMA,
+  example: "Tocar timbre",
+  description:
+    "Indicaciones para la entrega. Nulas si no se indicaron, con RETIRO y en las ventas anteriores. " +
+    "Dato personal: no se devuelven en el historial ni se repiten en mensajes de error",
+};
+
+/** Marca de entrega, en el detalle, el historial y la respuesta de la marca. */
+const fechaHoraEntregado = {
+  type: "string",
+  format: "date-time",
+  nullable: true,
+  example: "2026-12-16T18:05:00.000Z",
+  description:
+    "Cuándo se marcó el envío como entregado (ISO 8601). Nulo mientras está pendiente y con RETIRO. " +
+    "Una venta anulada conserva la marca: \"cancelado\" se deduce del estado de la venta",
+};
 
 /**
  * Datos de envío de una venta tal como los muestran las lecturas que traen una venta dentro de otro recurso: los fiados de la
@@ -506,6 +558,9 @@ const ventaRegistrada = {
         },
         // Releídos de la base, igual que los anteriores
         ...fechaHorarioEntrega,
+        tipoEnvio,
+        telefonoEnvio,
+        notasEnvio,
       },
       // numeroComprobante nunca es nulo: se emite siempre, incluso en un fiado
       required: [
@@ -520,6 +575,9 @@ const ventaRegistrada = {
         "direccionEnvio",
         "destinatarioEnvio",
         ...requeridosFechaHorarioEntrega,
+        "tipoEnvio",
+        "telefonoEnvio",
+        "notasEnvio",
       ],
     },
   },
@@ -594,6 +652,10 @@ const historialConsultado = {
           },
           origen: { type: "string", enum: ["MOSTRADOR", "DIGITAL"] },
           modalidadEntrega: { type: "string", enum: ["RETIRO", "ENVIO"] },
+          // Seguimiento del envío, sin datos personales: dirección, destinatario, teléfono y notas quedan en el detalle
+          tipoEnvio,
+          ...fechaHorarioEntrega,
+          fechaHoraEntregado,
           cantidadCambiosActivos: {
             type: "integer",
             example: 1,
@@ -634,6 +696,9 @@ const historialConsultado = {
           "deudor",
           "origen",
           "modalidadEntrega",
+          "tipoEnvio",
+          ...requeridosFechaHorarioEntrega,
+          "fechaHoraEntregado",
           "cantidadCambiosActivos",
           "esFiado",
           "montoPagado",
@@ -734,6 +799,10 @@ const ventaConsultada = {
         direccionEnvio,
         destinatarioEnvio,
         ...fechaHorarioEntrega,
+        tipoEnvio,
+        telefonoEnvio,
+        notasEnvio,
+        fechaHoraEntregado,
         clienteReferencia: {
           type: "string",
           nullable: true,
@@ -885,6 +954,10 @@ const ventaConsultada = {
         "direccionEnvio",
         "destinatarioEnvio",
         ...requeridosFechaHorarioEntrega,
+        "tipoEnvio",
+        "telefonoEnvio",
+        "notasEnvio",
+        "fechaHoraEntregado",
         "clienteReferencia",
         "deudor",
         "fechaEstimadaPago",
@@ -904,6 +977,39 @@ const ventaConsultada = {
     },
   },
   required: ["exito", "fechaHoraServidor", "venta"],
+};
+
+// --- MARCA DE ENTREGA ---
+
+/** Respuesta exitosa de `PATCH /api/ventas/:idVenta/entrega` (ver `MarcarEntregaResponse`). */
+const entregaMarcada = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    mensaje: { type: "string", example: "Envío marcado como entregado" },
+    idVenta: { type: "integer", example: 10 },
+    fechaHoraEntregado,
+  },
+  required: ["exito", "mensaje", "idVenta", "fechaHoraEntregado"],
+};
+
+/** Error de validación (400) de la marca de entrega: parámetro de ruta o body, con el mensaje propio de cada uno. */
+const errorValidacionMarcaEntrega = {
+  ...errorValidacion,
+  properties: {
+    ...errorValidacion.properties,
+    mensaje: { type: "string", example: "Datos de entrega inválidos" },
+    errores: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          campo: { type: "string", example: "entregado" },
+          mensaje: { type: "string" },
+        },
+      },
+    },
+  },
 };
 
 // --- COBRO DE FIADO ---
@@ -2242,6 +2348,9 @@ const descripcionesParametrosHistorial: Record<string, string> = {
   estado: "Solo ventas en este estado. Sin este filtro se devuelven todas, incluidas las anuladas.",
   origen: "Solo ventas con este origen (MOSTRADOR o DIGITAL).",
   modalidadEntrega: "Solo ventas con esta modalidad de entrega (RETIRO o ENVIO), en mayúsculas.",
+  estadoEntrega:
+    "Solo envíos no anulados: PENDIENTE (sin marca de entrega) o ENTREGADO (con marca), en mayúsculas. Se combina con AND con los demás " +
+    "filtros. Con PENDIENTE la lista se ordena por `fechaEntrega` y `horaEntregaDesde` ascendentes (nulos al final), con desempate por id.",
   medioPago:
     `Id de un medio de pago (entero positivo, máximo ${ID_MEDIO_PAGO_MAXIMO}) o el literal \`${VALOR_MEDIO_PAGO_MIXTO}\` en mayúsculas. ` +
     "Con un id: solo las ventas con exactamente un pago, y que ese pago sea de ese medio. " +
@@ -2983,6 +3092,14 @@ const ventaConCambios = crearEsquemaErrorConCodigo(
   "La venta 42 tiene devoluciones activas: anule primero las devoluciones y vuelva a intentar",
 );
 
+/** 409 de la marca de entrega: la venta es con retiro o está anulada. */
+const conflictoMarcaEntrega = {
+  oneOf: [
+    crearEsquemaErrorConCodigo(CODIGO_VENTA_SIN_ENVIO, "La venta 42 es con retiro: no tiene un envío para marcar"),
+    crearEsquemaErrorConCodigo(CODIGO_VENTA_ANULADA, "La venta 42 está anulada: no se puede cambiar la entrega"),
+  ],
+};
+
 /** Error de validación (400) del cobro de fiados: mismo formato, con los campos propios del body. */
 const errorValidacionCobroDeudor = {
   ...errorValidacion,
@@ -3297,8 +3414,9 @@ const reciboCobroConsultado = {
 
 const esquemaAltaVenta = z.toJSONSchema(registrarVentaSchema, { io: "input", target: "draft-7" });
 /**
- * Body de `POST /api/ventas`, derivado del esquema Zod. Zod describe `fechaEstimadaPago` (opcional y nula) con un `anyOf`
- * que incluye `type: "null"`, que OpenAPI 3.0.3 no admite: se reescribe con `nullable`.
+ * Body de `POST /api/ventas`, derivado del esquema Zod. Zod describe los campos opcionales y nulos (`fechaEstimadaPago`, la
+ * entrega y el seguimiento del envío) con un `anyOf` que incluye `type: "null"`, que OpenAPI 3.0.3 no admite: se reescriben
+ * con `nullable`.
  */
 const cuerpoAltaVenta = {
   ...esquemaAltaVenta,
@@ -3358,8 +3476,40 @@ const cuerpoAltaVenta = {
         "Opcional con ENVIO; no se admite con RETIRO. De 00:00 a 23:59 y no anterior a `horaEntregaDesde` (iguales sí). " +
         "Sin ninguna hora se entiende todo el día. Omitida equivale a nula; el texto vacío es 400",
     },
+    tipoEnvio: {
+      type: "string",
+      enum: [...TIPOS_ENVIO, null],
+      nullable: true,
+      example: "UBER",
+      description: "Opcional con ENVIO; no se admite con RETIRO (400). Omitido equivale a nulo",
+    },
+    // Mismo formato y normalización que el teléfono de un deudor (`src/shared/telefono.ts`)
+    telefonoEnvio: {
+      type: "string",
+      pattern: "^\\+?[\\d\\s-]+$",
+      nullable: true,
+      example: "+54 9 351 555-0097",
+      description:
+        "Opcional con ENVIO; no se admite con RETIRO (400). Teléfono con código de país: admite espacios, guiones y un `+` al inicio, " +
+        "y se guarda solo con dígitos (de 11 a 15). Omitido equivale a nulo; el texto vacío es 400. Los mensajes de error nunca repiten su valor",
+    },
+    notasEnvio: {
+      type: "string",
+      minLength: 1,
+      maxLength: NOTAS_ENVIO_LONGITUD_MAXIMA,
+      nullable: true,
+      example: "Tocar timbre",
+      description:
+        `Opcional con ENVIO; no se admite con RETIRO (400). Indicaciones para la entrega (se recortan; de 1 a ${NOTAS_ENVIO_LONGITUD_MAXIMA} caracteres). ` +
+        "Omitidas equivalen a nulas; vacías o de solo espacios son 400. Los mensajes de error nunca repiten su valor",
+    },
   },
 };
+
+// --- CUERPO Y PARÁMETRO DE LA MARCA DE ENTREGA ---
+
+// El body se deriva de su esquema Zod real, para que no se desactualice (el parámetro es el mismo del detalle)
+const esquemaMarcaEntregaCuerpo = z.toJSONSchema(marcarEntregaCuerpoSchema, { io: "input", target: "draft-7" });
 
 // --- INVENTARIO: CATEGORÍAS, MARCAS Y PROVEEDORES ---
 
@@ -4169,8 +4319,11 @@ export const openapiDocument = {
         security: [{ bearerAuth: [] }],
         summary: "Consultar el historial de ventas (paginado, con filtros)",
         description:
-          "Alimenta la grilla del historial. Orden fijo: fecha descendente con desempate por id descendente. " +
-          "Los filtros son opcionales y se combinan con AND (fechas, producto, estado, origen, modalidad de entrega, medio de pago, nombre del deudor y comprobante). " +
+          "Alimenta la grilla del historial. Orden: fecha de la venta descendente con desempate por id descendente; " +
+          "con `estadoEntrega=PENDIENTE`, `fechaEntrega` y `horaEntregaDesde` ascendentes (nulos al final) con desempate por id. " +
+          "Los filtros son opcionales y se combinan con AND (fechas, producto, estado, origen, modalidad y estado de entrega, medio de pago, nombre del deudor y comprobante). " +
+          "Cada venta trae `tipoEnvio`, `fechaEntrega`, `horaEntregaDesde`, `horaEntregaHasta` y `fechaHoraEntregado`, nulos con retiro; " +
+          "la dirección, el destinatario, el teléfono y las notas del envío no se devuelven aquí. " +
           "Una página fuera de rango devuelve 200 con lista vacía. " +
           "Cada venta trae `fechaHoraLimiteModificacion`, `cantidadCambiosActivos` y `deudor` (id y nombre; nulo si es de contado o anterior al vínculo con deudores), y la raíz `fechaHoraServidor`. " +
           "`clienteReferencia` es obsoleto y solo lectura: las ventas anteriores lo conservan. " +
@@ -4188,6 +4341,7 @@ export const openapiDocument = {
           "400": {
             description:
               "Parámetros de consulta inválidos (formato, rango, fecha inexistente, rango de fechas invertido, `origen` fuera de MOSTRADOR/DIGITAL, `modalidadEntrega` fuera de RETIRO/ENVIO, " +
+              "`estadoEntrega` fuera de PENDIENTE/ENTREGADO, " +
               "`medioPago` que no es un id positivo ni `MIXTO` en mayúsculas, o `textoCliente` (nombre del deudor) / `numeroComprobante` más largos que su máximo)",
             content: { "application/json": { schema: errorValidacionConsulta } },
           },
@@ -4211,6 +4365,8 @@ export const openapiDocument = {
           "`destinatarioEnvio` (1 a 100 caracteres, quien recibe el pedido) es obligatorio con ENVIO y no se admite con RETIRO; se devuelve igual que la dirección (`null` con retiro) y con el mismo trato. " +
           "`fechaEntrega` (`AAAA-MM-DD`) es obligatoria con ENVIO y no puede ser anterior a hoy en hora de Argentina; `horaEntregaDesde` y `horaEntregaHasta` (`HH:MM`) son opcionales " +
           "y `desde` no puede ser posterior a `hasta`. Con RETIRO no se admite ninguno de los tres. La respuesta los devuelve tal como quedaron guardados (`null` si no hay). " +
+          "`tipoEnvio` (PROPIO o UBER), `telefonoEnvio` (mismo formato que el de un deudor) y `notasEnvio` (1 a 200 caracteres) son opcionales con ENVIO y no se admiten con RETIRO; " +
+          "omitidos equivalen a nulos y la respuesta los devuelve tal como quedaron guardados. El teléfono y las notas son datos personales: no van en el historial ni se repiten en los mensajes de error. " +
           "Descuenta stock y congela precio y costo de cada ítem. Los cobros se asocian a la última caja abierta. " +
           "Toda venta, cobrada o fiado, devuelve su `numeroComprobante` (ticket de pago o ticket de deuda). " +
           "El vendedor es el usuario del token: un `idUsuario` en el body se ignora sin error. " +
@@ -4243,6 +4399,7 @@ export const openapiDocument = {
               "envío sin `destinatarioEnvio`, retiro con `destinatarioEnvio` o destinatario vacío o de más de 100 caracteres, " +
               "envío sin `fechaEntrega`, `fechaEntrega` mal formada, inexistente o anterior a hoy, hora que no sea `HH:MM`, " +
               "`horaEntregaDesde` posterior a `horaEntregaHasta`, retiro con fecha u horario de entrega, " +
+              "`tipoEnvio` fuera de PROPIO/UBER, `telefonoEnvio` mal formado, `notasEnvio` vacía o de más de 200 caracteres, retiro con tipo, teléfono o notas de envío, " +
               "`montoRecibido` menor al monto final o en un medio que no es efectivo, " +
               "`idDescuento` junto con descuento manual o motivo, descuento del catálogo inactivo (`codigo` `DESCUENTO_INACTIVO`) " +
               "o con un importe mayor o igual al subtotal o mayor al máximo admitido)",
@@ -4288,7 +4445,8 @@ export const openapiDocument = {
           "(que conservan `clienteReferencia`, obsoleto y solo lectura). " +
           "Devuelve `direccionEnvio`, nula con retiro y en las ventas anteriores a que se registrara (el historial no la trae). " +
           "Devuelve `destinatarioEnvio`, nulo con retiro y, a veces, en las ventas anteriores a que se exigiera (el historial tampoco lo trae). " +
-          "Devuelve `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos con retiro y en las ventas anteriores; las horas también si no se indicaron (el historial no los trae). " +
+          "Devuelve `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos con retiro y en las ventas anteriores; las horas también si no se indicaron (el historial también los trae). " +
+          "Devuelve `tipoEnvio` y `fechaHoraEntregado` (también en el historial), y `telefonoEnvio` y `notasEnvio` (el historial no los trae): los cuatro nulos con retiro o si no hay dato. " +
           "Devuelve `anulacion` (fecha, motivo y usuario que anuló), nula si la venta no está ANULADA o se anuló antes de que se registrara la auditoría. " +
           "Devuelve `esFiado`, `montoPagado` y `montoFaltante` (mismo criterio que el historial) y `pagosFiado`: los cobros del fiado, activos y anulados, " +
           "con su recibo, sus medios y su auditoría de anulación (vacío si no es un fiado; una línea sintética sin recibo si se liquidó con Liquidar Fiado). " +
@@ -4309,6 +4467,43 @@ export const openapiDocument = {
           "404": {
             description: "La venta no existe",
             content: { "application/json": { schema: ventaInexistente } },
+          },
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/ventas/{idVenta}/entrega": {
+      patch: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Marcar un envío como entregado o quitar la marca",
+        description:
+          "Con `entregado` en `true` guarda la fecha, la hora y el usuario del token; repetirlo conserva la marca original. " +
+          "Con `false` borra las dos. La fecha la pone el servidor y un `idUsuario` en el body se ignora. " +
+          "No depende de la caja, del estado de cobro (un fiado se puede marcar) ni de la ventana de anulación. " +
+          "Solo para ventas con envío y no anuladas. Anular la venta después no borra la marca. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE); no exige caja abierta.",
+        parameters: [parametroIdVenta],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: esquemaMarcaEntregaCuerpo } },
+        },
+        responses: {
+          "200": {
+            description: "Marca guardada o quitada; `fechaHoraEntregado` es lo que quedó guardado",
+            content: { "application/json": { schema: entregaMarcada } },
+          },
+          "400": {
+            description: "`idVenta` inválido, o body sin `entregado` o con un valor que no es `true` ni `false`",
+            content: { "application/json": { schema: errorValidacionMarcaEntrega } },
+          },
+          "404": {
+            description: "La venta no existe",
+            content: { "application/json": { schema: ventaInexistente } },
+          },
+          "409": {
+            description: "La venta es con retiro (`codigo` `VENTA_SIN_ENVIO`) o está anulada (`codigo` `VENTA_ANULADA`)",
+            content: { "application/json": { schema: conflictoMarcaEntrega } },
           },
           ...respuestasProteccion,
         },

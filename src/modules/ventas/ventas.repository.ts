@@ -32,20 +32,25 @@ import type {
   DecisionReversionVenta,
   DescuentoVigente,
   CobroFiadoPersistido,
+  DatosSeguimientoEnvio,
   EstadoVenta,
   FiltroHistorialVentas,
   LecturaReversionVenta,
   LiquidarFiadoInput,
+  MarcaEntregaGuardada,
+  MarcarEntregaInput,
   MedioPagoVigente,
   PagoCobroCalculado,
   PaginaHistorialVentas,
   ProductoVigente,
   RegistrarVentaInput,
   RenglonHistorialVenta,
+  TipoEnvio,
   TotalesVentaCalculados,
   VentaAdeudada,
   VentaAnulable,
   VentaDetallada,
+  VentaSinMarca,
 } from "./ventas.types.js";
 
 // --- CONSTANTES ---
@@ -103,8 +108,9 @@ export type VentaPersistida = {
   direccionEnvio: string | null;
   /** Destinatario del envío releído de la base al guardar; nulo con retiro. */
   destinatarioEnvio: string | null;
-  // Suma la fecha y el horario de entrega releídos de la base
-} & FechaHorarioEntrega;
+  // Suma la fecha y el horario de entrega, y los datos de seguimiento, releídos de la base
+} & FechaHorarioEntrega &
+  DatosSeguimientoEnvio;
 
 /** Función de cálculo que inyecta el service; recibe lo leído de la BD (incluidos deudor y descuento, si los hay) y devuelve los totales. */
 type CalcularVenta = (
@@ -258,6 +264,11 @@ export async function registrarVentaAtomica(
         fechaEntrega: textoAFechaCalendario(input.fechaEntrega),
         horaEntregaDesde: textoAHoraDelDia(input.horaEntregaDesde),
         horaEntregaHasta: textoAHoraDelDia(input.horaEntregaHasta),
+        // Seguimiento del envío: el esquema Zod garantiza que solo vienen con ENVIO (lo exige también un CHECK).
+        // El teléfono ya viene normalizado y las notas recortadas
+        tipoEnvio: input.tipoEnvio ?? null,
+        telefonoEnvio: input.telefonoEnvio ?? null,
+        notasEnvio: input.notasEnvio ?? null,
         estado: calculo.estado,
         // `clienteReferencia` ya no se escribe: queda nulo. El deudor es nulo en contado (el esquema no lo admite ahí)
         idDeudor: input.idDeudor ?? null,
@@ -302,6 +313,9 @@ export async function registrarVentaAtomica(
         fechaEntrega: true,
         horaEntregaDesde: true,
         horaEntregaHasta: true,
+        tipoEnvio: true,
+        telefonoEnvio: true,
+        notasEnvio: true,
       },
     });
 
@@ -328,6 +342,9 @@ export async function registrarVentaAtomica(
       direccionEnvio: venta.direccionEnvio,
       destinatarioEnvio: venta.destinatarioEnvio,
       ...convertirFechaHorarioEntrega(venta),
+      tipoEnvio: aTipoEnvio(venta.tipoEnvio),
+      telefonoEnvio: venta.telefonoEnvio,
+      notasEnvio: venta.notasEnvio,
     };
   }, { timeout: TIEMPO_MAXIMO_TRANSACCION_ALTA_VENTA_MS, maxWait: ESPERA_MAXIMA_TRANSACCION_ALTA_VENTA_MS });
 }
@@ -953,6 +970,17 @@ function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMix
     ...(filtro.origen !== undefined ? { origen: filtro.origen } : {}),
     // Es una columna propia de la venta (no una relación): filtro de igualdad, como `origen`
     ...(filtro.modalidadEntrega !== undefined ? { modalidadEntrega: filtro.modalidadEntrega } : {}),
+    // Solo envíos no anulados, con o sin marca. Va dentro de `AND` y no como claves sueltas: así no pisa los filtros
+    // `estado` ni `modalidadEntrega` y se combina con ellos (una combinación contradictoria da lista vacía)
+    ...(filtro.estadoEntrega !== undefined
+      ? {
+          AND: [
+            { modalidadEntrega: "ENVIO" },
+            { estado: { not: "ANULADA" } },
+            { fechaHoraEntregado: filtro.estadoEntrega === "PENDIENTE" ? null : { not: null } },
+          ],
+        }
+      : {}),
     // Medio puntual: exactamente un pago y de ese medio. Se logra con "some" del medio y excluyendo las ventas mixtas
     // (más de un pago), así una venta que usó ese medio junto con otro sale solo con "MIXTO" y nunca en los dos filtros.
     // "MIXTO": las ventas con más de un pago, por sus ids. Ambos usan la misma lista de ids mixtos, de modo que sus
@@ -974,9 +1002,25 @@ function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMix
 }
 
 /**
+ * Orden de la lista del historial. Con `estadoEntrega` PENDIENTE, los envíos que hay que entregar antes van primero:
+ * fecha de entrega y hora "desde" ascendentes con los nulos al final, y desempate por id. En cualquier otro caso, fecha
+ * de la venta e id descendentes. Los dos terminan en el id, así que la paginación no repite ni saltea filas.
+ */
+function construirOrdenHistorial(filtro: FiltroHistorialVentas): Prisma.VentaOrderByWithRelationInput[] {
+  if (filtro.estadoEntrega === "PENDIENTE") {
+    return [
+      { fechaEntrega: { sort: "asc", nulls: "last" } },
+      { horaEntregaDesde: { sort: "asc", nulls: "last" } },
+      { idVenta: "asc" },
+    ];
+  }
+  return [{ fechaHora: "desc" }, { idVenta: "desc" }];
+}
+
+/**
  * Busca una página del historial de ventas y el total de registros que cumplen el filtro.
- * Orden fijo: fecha descendente con desempate por id descendente; sin desempate la paginación
- * podría repetir o saltarse filas que comparten la misma fecha.
+ * El orden sale de `construirOrdenHistorial`; sin desempate por id la paginación podría repetir o saltarse filas que
+ * comparten la misma fecha.
  * Todo corre en una transacción `RepeatableRead` (ids de ventas mixtas si hace falta, lista, total, cambios activos,
  * cobros de deudor y renglones), así que la página, el total, los conteos y los productos salen de la misma foto de la base.
  * Los cobros de deudor se resumen con UNA consulta agrupada por página (`resumirCobrosDeudorPorVenta`), sin N+1.
@@ -1003,7 +1047,7 @@ export async function buscarHistorialVentas(
 
       const filas = await transaccion.venta.findMany({
         where: condicion,
-        orderBy: [{ fechaHora: "desc" }, { idVenta: "desc" }],
+        orderBy: construirOrdenHistorial(filtro),
         skip: desplazamiento,
         take: cantidadPorPagina,
         // Solo las columnas de la grilla: payload liviano. `fechaHoraPago` sirve para calcular el límite de anulación
@@ -1023,6 +1067,12 @@ export async function buscarHistorialVentas(
           deudor: { select: SELECCION_DEUDOR_RESUMIDO },
           origen: true,
           modalidadEntrega: true,
+          // Seguimiento del envío sin datos personales: dirección, destinatario, teléfono y notas no salen en la grilla
+          tipoEnvio: true,
+          fechaEntrega: true,
+          horaEntregaDesde: true,
+          horaEntregaHasta: true,
+          fechaHoraEntregado: true,
           // Si tiene `pagos_venta` la ventana de anulación corre desde el pago; si no, desde la venta
           _count: { select: { pagos: true } },
         },
@@ -1059,6 +1109,9 @@ export async function buscarHistorialVentas(
           // Las ventas sin renglones de cobro tampoco vienen del groupBy: valen 0
           cantidadRenglonesCobro: cobrosPorVenta.get(fila.idVenta)?.cantidadRenglones ?? 0,
           yaPagadoPorCobros: cobrosPorVenta.get(fila.idVenta)?.yaPagadoActivo ?? new Decimal(0),
+          tipoEnvio: aTipoEnvio(fila.tipoEnvio),
+          ...convertirFechaHorarioEntrega(fila),
+          fechaHoraEntregado: fila.fechaHoraEntregado,
         })),
         totalRegistros,
         renglones,
@@ -1098,6 +1151,11 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
       fechaEntrega: true,
       horaEntregaDesde: true,
       horaEntregaHasta: true,
+      // Seguimiento del envío. El teléfono y las notas son datos personales: solo los pide el detalle
+      tipoEnvio: true,
+      telefonoEnvio: true,
+      notasEnvio: true,
+      fechaHoraEntregado: true,
       // Obsoleto, pero las ventas anteriores al vínculo con deudores lo conservan
       clienteReferencia: true,
       // En el mismo select de la venta (sin consulta aparte); nulo en contado y en ventas anteriores al vínculo
@@ -1169,6 +1227,10 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
     direccionEnvio: venta.direccionEnvio,
     destinatarioEnvio: venta.destinatarioEnvio,
     ...convertirFechaHorarioEntrega(venta),
+    tipoEnvio: aTipoEnvio(venta.tipoEnvio),
+    telefonoEnvio: venta.telefonoEnvio,
+    notasEnvio: venta.notasEnvio,
+    fechaHoraEntregado: venta.fechaHoraEntregado,
     clienteReferencia: venta.clienteReferencia,
     deudor: venta.deudor,
     fechaEstimadaPago: fechaCalendarioATexto(venta.fechaEstimadaPago),
@@ -1211,7 +1273,57 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
   };
 }
 
+// --- MARCA DE ENTREGA ---
+
+/**
+ * Escribe o quita la marca de entrega de un envío no anulado en UNA sola sentencia, sin transacción.
+ * - La condición va en el `WHERE`: una anulación simultánea bloquea la fila y PostgreSQL vuelve a evaluar la condición
+ *   sobre la venta ya anulada, así que la marca no puede pisarla.
+ * - Con `entregado` verdadero, `COALESCE` conserva la fecha y el usuario originales (repetir no cambia nada); con falso
+ *   quedan los dos nulos (el `CHECK` `ventas_entregado_completo_check` exige que vayan juntos).
+ * - `RETURNING` devuelve lo que quedó guardado, sin una segunda lectura.
+ * Va en SQL propio porque `updateMany` de Prisma no puede conservar el valor de una columna ni devolver la fila. La fecha
+ * viaja como texto con zona (`Z`), así no depende de la zona horaria de la sesión, y vuelve en ISO 8601 en UTC.
+ * @param input Venta, valor pedido y usuario del token.
+ * @param fechaHora Reloj del servidor: la marca que se guarda si todavía no había una.
+ * @returns Lo guardado, o `null` si ninguna fila cumplió la condición (no existe, es con retiro o está anulada).
+ */
+export async function escribirMarcaEntrega(
+  input: MarcarEntregaInput,
+  fechaHora: Date,
+): Promise<MarcaEntregaGuardada | null> {
+  const filas = await prisma.$queryRaw<MarcaEntregaGuardada[]>(Prisma.sql`
+    UPDATE public.ventas
+    SET fecha_hora_entregado = CASE WHEN ${input.entregado}::boolean
+                                    THEN COALESCE(fecha_hora_entregado, ${fechaHora.toISOString()}::timestamptz) END,
+        id_usuario_entregado = CASE WHEN ${input.entregado}::boolean
+                                    THEN COALESCE(id_usuario_entregado, ${input.idUsuario}::int) END
+    WHERE id_venta = ${input.idVenta} AND modalidad_entrega = 'ENVIO' AND estado <> 'ANULADA'
+    RETURNING to_char(fecha_hora_entregado AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "fechaHoraEntregado"
+  `);
+  return filas[0] ?? null;
+}
+
+/**
+ * Lee lo necesario para explicar por qué una venta no admitió la marca.
+ * @param idVenta Id de la venta.
+ * @returns Su modalidad y estado, o `null` si no existe.
+ */
+export async function buscarVentaSinMarca(idVenta: number): Promise<VentaSinMarca | null> {
+  return prisma.venta.findUnique({
+    where: { idVenta },
+    select: { modalidadEntrega: true, estado: true },
+  });
+}
+
 // --- UTILIDADES ---
+
+/**
+ * `tipo_envio` es un texto en la base, pero el `CHECK` `ventas_tipo_envio_check` solo admite los valores de `TipoEnvio`.
+ */
+function aTipoEnvio(valor: string | null): TipoEnvio | null {
+  return valor as TipoEnvio | null;
+}
 
 // Conversiones desde Decimal de Prisma a enteros internos
 /** Pesos (decimal de BD) a centavos enteros. */
