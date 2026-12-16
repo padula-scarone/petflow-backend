@@ -10,10 +10,14 @@ import type {
   anularVentaParametrosSchema,
   consultarHistorialSchema,
   consultarVentaSchema,
+  ESTADOS_ENTREGA,
   ESTADOS_VENTA_HISTORIAL,
   liquidarFiadoParametrosSchema,
   liquidarFiadoSchema,
+  marcarEntregaCuerpoSchema,
+  marcarEntregaParametrosSchema,
   registrarVentaSchema,
+  TIPOS_ENVIO,
 } from "./ventas.schemas.js";
 
 // --- TIPOS DE ENTRADA ---
@@ -35,6 +39,23 @@ export type ModalidadEntrega = RegistrarVentaCuerpo["modalidadEntrega"];
 
 /** Estados con los que puede nacer una venta: cobrada o fiado. */
 export type EstadoVenta = "COMPLETADA" | "PENDIENTE_PAGO";
+
+// --- SEGUIMIENTO DEL ENVÍO ---
+
+/** Quién lleva el envío. */
+export type TipoEnvio = (typeof TIPOS_ENVIO)[number];
+
+/** Valor del filtro `estadoEntrega` del historial. */
+export type EstadoEntrega = (typeof ESTADOS_ENTREGA)[number];
+
+/** Datos de seguimiento que se cargan al registrar un envío. Los tres son nulos con retiro y si no se indicaron. */
+export type DatosSeguimientoEnvio = {
+  tipoEnvio: TipoEnvio | null;
+  /** Solo dígitos, ya normalizado. Dato personal: no va al historial, a errores ni a logs. */
+  telefonoEnvio: string | null;
+  /** Indicaciones para la entrega. Dato personal: mismo trato que el teléfono. */
+  notasEnvio: string | null;
+};
 
 // --- DEUDOR DE LA VENTA ---
 // El deudor completo (`Deudor`) se toma del módulo deudores. Deuda técnica: importación entre módulos.
@@ -150,8 +171,10 @@ export type RegistrarVentaResponse = {
     direccionEnvio: string | null;
     /** Destinatario del envío tal como quedó guardado (ya recortado). Nulo con retiro. Dato personal. */
     destinatarioEnvio: string | null;
-    // Suma `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta` tal como quedaron guardadas
-  } & FechaHorarioEntrega;
+    // Suma `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, y `tipoEnvio`, `telefonoEnvio` y `notasEnvio`,
+    // tal como quedaron guardados
+  } & FechaHorarioEntrega &
+    DatosSeguimientoEnvio;
 };
 
 // --- HISTORIAL DE VENTAS: ENTRADA Y FILTRO ---
@@ -175,6 +198,11 @@ export type FiltroHistorialVentas = {
   origen?: OrigenVenta;
   /** Solo ventas con esta modalidad de entrega (RETIRO o ENVIO). */
   modalidadEntrega?: ModalidadEntrega;
+  /**
+   * Solo envíos no anulados, sin marca de entrega (PENDIENTE) o con ella (ENTREGADO). Con PENDIENTE cambia además el orden
+   * de la lista: por fecha y hora de entrega.
+   */
+  estadoEntrega?: EstadoEntrega;
   /**
    * Un id: ventas con exactamente un pago, y que sea de ese medio (las mixtas no entran).
    * `"MIXTO"`: ventas con más de un pago. Los dos filtros son disjuntos: ninguna venta sale en ambos.
@@ -220,7 +248,12 @@ export type FilaHistorialVenta = {
   cantidadRenglonesCobro: number;
   /** Suma de los renglones de cobro ACTIVO; 0 si no hay. Los anulados no cuentan como pagado. */
   yaPagadoPorCobros: Decimal;
-};
+  // --- SEGUIMIENTO DEL ENVÍO: sin datos personales, todo nulo con retiro ---
+  tipoEnvio: TipoEnvio | null;
+  /** Instante en que se marcó como entregado; nulo mientras está pendiente. */
+  fechaHoraEntregado: Date | null;
+  // Suma la fecha y el horario de entrega, ya convertidos a texto por el repositorio
+} & FechaHorarioEntrega;
 
 /** Una página de filas más el total de registros que cumplen el filtro (sin paginar). */
 export type PaginaHistorialVentas = {
@@ -302,7 +335,16 @@ export type VentaHistorial = {
   montoPagado: string | null;
   /** Lo que falta de un fiado no anulado, texto con 2 decimales ("0.00" si está `COMPLETADA`). `null` si no es un fiado o está `ANULADA`. */
   montoFaltante: string | null;
-} & ResumenProductosVenta;
+  /** Quién lleva el envío; nulo con retiro y si no se indicó. */
+  tipoEnvio: TipoEnvio | null;
+  /**
+   * Cuándo se marcó como entregado (ISO 8601); nulo con retiro y mientras está pendiente. Una venta anulada conserva la
+   * marca: "cancelado" se deduce de `estado`.
+   */
+  fechaHoraEntregado: string | null;
+  // Suma la fecha y el horario de entrega, nulos con retiro
+} & FechaHorarioEntrega &
+  ResumenProductosVenta;
 
 /** Metadatos de paginación de la respuesta. */
 export type PaginacionHistorial = {
@@ -406,8 +448,11 @@ export type VentaDetallada = {
    * tiene. Sirve para `pagosFiado`, para `esFiado` (cuenta todos) y para `montoPagado` (suma solo los ACTIVOS).
    */
   renglonesCobro: RenglonCobroLeido[];
-  // Suma la fecha y el horario de entrega, ya convertidos a texto por el repositorio
-} & FechaHorarioEntrega;
+  /** Instante en que se marcó el envío como entregado; nulo con retiro y mientras está pendiente. */
+  fechaHoraEntregado: Date | null;
+  // Suma la fecha y el horario de entrega, ya convertidos a texto por el repositorio, y los datos de seguimiento
+} & FechaHorarioEntrega &
+  DatosSeguimientoEnvio;
 
 // --- CONSULTA DE UNA VENTA: RESPUESTA HTTP ---
 
@@ -500,8 +545,12 @@ export type VentaConsultada = {
    * fiado pagado con cobros de deudor.
    */
   pagosFiado: PagoFiado[];
-  // Suma la fecha y el horario de entrega, nulos con retiro y en las ventas anteriores. No viajan en el historial
-} & FechaHorarioEntrega;
+  /** Cuándo se marcó el envío como entregado (ISO 8601); nulo con retiro y mientras está pendiente. */
+  fechaHoraEntregado: string | null;
+  // Suma la fecha y el horario de entrega, nulos con retiro y en las ventas anteriores, y `tipoEnvio`, `telefonoEnvio`
+  // y `notasEnvio`. El teléfono y las notas no viajan en el historial (datos personales)
+} & FechaHorarioEntrega &
+  DatosSeguimientoEnvio;
 
 /** Respuesta exitosa de `GET /api/ventas/:idVenta`. */
 export type ConsultarVentaResponse = {
@@ -510,6 +559,40 @@ export type ConsultarVentaResponse = {
   fechaHoraServidor: string;
   venta: VentaConsultada;
 };
+
+// --- MARCA DE ENTREGA ---
+
+/** Parámetro de ruta validado de `PATCH /api/ventas/:idVenta/entrega`, inferido del esquema Zod. */
+export type MarcarEntregaParametros = z.infer<typeof marcarEntregaParametrosSchema>;
+
+/** Body validado de `PATCH /api/ventas/:idVenta/entrega`, inferido del esquema Zod. */
+export type MarcarEntregaCuerpo = z.infer<typeof marcarEntregaCuerpoSchema>;
+
+/** Entrada completa de la marca: la venta de la ruta, el valor del body y quien marca, que viene del token ya verificado. */
+export type MarcarEntregaInput = MarcarEntregaParametros &
+  MarcarEntregaCuerpo & {
+    /** Usuario de la sesión; nunca se toma del body. */
+    idUsuario: number;
+  };
+
+/** Lo que quedó guardado al escribir la marca. */
+export type MarcaEntregaGuardada = {
+  /** ISO 8601 en UTC; nulo si se quitó la marca. */
+  fechaHoraEntregado: string | null;
+};
+
+/** Lo que se lee de una venta que no admitió la marca, para saber por qué. */
+export type VentaSinMarca = {
+  modalidadEntrega: ModalidadEntrega;
+  estado: EstadoVentaHistorial;
+};
+
+/** Respuesta exitosa de `PATCH /api/ventas/:idVenta/entrega`. */
+export type MarcarEntregaResponse = {
+  exito: true;
+  mensaje: string;
+  idVenta: number;
+} & MarcaEntregaGuardada;
 
 // --- COBRO DE FIADO: ENTRADA ---
 

@@ -2,6 +2,8 @@ import {
   anularVentaAtomica,
   buscarHistorialVentas,
   buscarVentaPorId,
+  buscarVentaSinMarca,
+  escribirMarcaEntrega,
   liquidarFiadoAtomico,
   registrarVentaAtomica,
 } from "./ventas.repository.js";
@@ -19,14 +21,17 @@ import { repartirReversionCobro, type ReversionDePago } from "../../shared/repar
 import {
   crearErrorAnulacionSimultanea,
   crearErrorCajaDelCobroCerrada,
+  crearErrorEntregaDeVentaAnulada,
   crearErrorFiadoConCobros,
   crearErrorNegocio,
   crearErrorSinCajaParaAnular,
   crearErrorStockInsuficiente,
   crearErrorVentaConCambios,
   crearErrorVentaNoPendientePago,
+  crearErrorVentaSinEnvio,
   crearErrorVentaYaAnulada,
   crearErrorVentanaAnulacionVencida,
+  type ErrorNegocio,
 } from "./ventas.errors.js";
 import { descomponerFechaCalendario } from "./ventas.schemas.js";
 import type {
@@ -52,6 +57,8 @@ import type {
   LecturaReversionVenta,
   LiquidarFiadoInput,
   LiquidarFiadoResponse,
+  MarcarEntregaInput,
+  MarcarEntregaResponse,
   MedioPagoVigente,
   PagoCobrado,
   PagoCobroCalculado,
@@ -69,6 +76,7 @@ import type {
   VentaAnulable,
   VentaDetallada,
   VentaHistorial,
+  VentaSinMarca,
 } from "./ventas.types.js";
 
 // --- CONSTANTES ---
@@ -130,6 +138,10 @@ export async function registrarVenta(input: RegistrarVentaInput): Promise<Regist
       fechaEntrega: venta.fechaEntrega,
       horaEntregaDesde: venta.horaEntregaDesde,
       horaEntregaHasta: venta.horaEntregaHasta,
+      // También releídos de la base; nulos con retiro y si no se indicaron
+      tipoEnvio: venta.tipoEnvio,
+      telefonoEnvio: venta.telefonoEnvio,
+      notasEnvio: venta.notasEnvio,
     },
   };
 }
@@ -476,6 +488,7 @@ export function calcularFiltroHistorial(consulta: ConsultarHistorialInput): Filt
     ...(consulta.estado !== undefined ? { estado: consulta.estado } : {}),
     ...(consulta.origen !== undefined ? { origen: consulta.origen } : {}),
     ...(consulta.modalidadEntrega !== undefined ? { modalidadEntrega: consulta.modalidadEntrega } : {}),
+    ...(consulta.estadoEntrega !== undefined ? { estadoEntrega: consulta.estadoEntrega } : {}),
     ...(consulta.medioPago !== undefined ? { medioPago: consulta.medioPago } : {}),
     // Un texto vacío tras el recorte equivale a no filtrar (el front lo manda así cuando el campo está limpio)
     ...(consulta.textoCliente !== undefined && consulta.textoCliente !== ""
@@ -609,6 +622,13 @@ function convertirFilaHistorial(fila: FilaHistorialVenta, resumen: ResumenProduc
     deudor: fila.deudor,
     origen: fila.origen,
     modalidadEntrega: fila.modalidadEntrega,
+    // Seguimiento del envío: todo nulo con retiro. Sin dirección, destinatario, teléfono ni notas
+    tipoEnvio: fila.tipoEnvio,
+    fechaEntrega: fila.fechaEntrega,
+    horaEntregaDesde: fila.horaEntregaDesde,
+    horaEntregaHasta: fila.horaEntregaHasta,
+    // Una venta anulada conserva la marca: "cancelado" se deduce de `estado`
+    fechaHoraEntregado: fila.fechaHoraEntregado === null ? null : fila.fechaHoraEntregado.toISOString(),
     cantidadCambiosActivos: fila.cantidadCambiosActivos,
     esFiado,
     ...montosFiado,
@@ -724,6 +744,11 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
     fechaEntrega: venta.fechaEntrega,
     horaEntregaDesde: venta.horaEntregaDesde,
     horaEntregaHasta: venta.horaEntregaHasta,
+    // Seguimiento del envío; el teléfono y las notas, como la dirección, no van en el historial
+    tipoEnvio: venta.tipoEnvio,
+    telefonoEnvio: venta.telefonoEnvio,
+    notasEnvio: venta.notasEnvio,
+    fechaHoraEntregado: venta.fechaHoraEntregado === null ? null : venta.fechaHoraEntregado.toISOString(),
     // Solo lectura: las ventas anteriores al vínculo con deudores conservan este texto y su `deudor` es nulo
     clienteReferencia: venta.clienteReferencia,
     deudor: venta.deudor,
@@ -836,6 +861,48 @@ function formatearMilesimas(milesimas: number): string {
  */
 export function formatearBasisPoints(basisPoints: number): string {
   return (basisPoints / 100).toFixed(2);
+}
+
+// --- MARCA DE ENTREGA ---
+
+/**
+ * Marca un envío como entregado o quita la marca. No depende de la caja, del estado de cobro (un fiado se puede marcar)
+ * ni de la ventana de 15 minutos. Es idempotente: repetir `true` conserva la marca original.
+ * @param input Parámetro de ruta y body ya validados por Zod, más el usuario del token.
+ * @returns Respuesta con lo que quedó guardado.
+ * @throws {ErrorNegocio} Venta inexistente (404), con retiro (409 `VENTA_SIN_ENVIO`) o anulada (409 `VENTA_ANULADA`).
+ */
+export async function marcarEntrega(input: MarcarEntregaInput): Promise<MarcarEntregaResponse> {
+  // La fecha la pone el servidor, nunca el cliente
+  const marca = await escribirMarcaEntrega(input, new Date());
+  if (marca === null) {
+    throw construirErrorMarcaRechazada(input.idVenta, await buscarVentaSinMarca(input.idVenta));
+  }
+
+  return {
+    exito: true,
+    mensaje: input.entregado ? "Envío marcado como entregado" : "Marca de entrega quitada",
+    idVenta: input.idVenta,
+    fechaHoraEntregado: marca.fechaHoraEntregado,
+  };
+}
+
+/**
+ * Explica por qué una venta no admitió la marca. Es pura.
+ * La escritura solo rechaza tres casos (no existe, retiro o anulada) y ninguno se revierte: una venta no cambia de
+ * modalidad, no vuelve de ANULADA ni se borra. Por eso lo leído después sigue siendo la causa.
+ * El orden es parte del contrato: 404, retiro y por último anulada.
+ * @param idVenta Id pedido.
+ * @param venta Modalidad y estado leídos, o `null` si la venta no existe.
+ */
+export function construirErrorMarcaRechazada(idVenta: number, venta: VentaSinMarca | null): ErrorNegocio {
+  if (venta === null) {
+    return crearErrorNegocio(`La venta ${idVenta} no existe`, 404);
+  }
+  if (venta.modalidadEntrega !== "ENVIO") {
+    return crearErrorVentaSinEnvio(idVenta);
+  }
+  return crearErrorEntregaDeVentaAnulada(idVenta);
 }
 
 // --- COBRO DE FIADO: ORQUESTACIÓN ---

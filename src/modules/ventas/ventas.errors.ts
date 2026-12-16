@@ -178,6 +178,36 @@ export function crearErrorVentaConCambios(idVenta: number): ErrorNegocioConCodig
   };
 }
 
+// --- ERRORES DE LA MARCA DE ENTREGA ---
+
+/** Codigo del 409 al marcar la entrega de una venta con retiro. */
+export const CODIGO_VENTA_SIN_ENVIO = "VENTA_SIN_ENVIO" as const;
+
+/**
+ * Crea el error de marcar o desmarcar la entrega de una venta con retiro: no tiene envío que seguir.
+ * @param idVenta Id de la venta con retiro.
+ */
+export function crearErrorVentaSinEnvio(idVenta: number): ErrorNegocioConCodigo {
+  return {
+    ...crearErrorNegocio(`La venta ${idVenta} es con retiro: no tiene un envío para marcar`, 409),
+    codigo: CODIGO_VENTA_SIN_ENVIO,
+  };
+}
+
+/** Codigo del 409 al marcar la entrega de una venta anulada. */
+export const CODIGO_VENTA_ANULADA = "VENTA_ANULADA" as const;
+
+/**
+ * Crea el error de marcar o desmarcar la entrega de una venta anulada: su envío está cancelado y la marca ya no cambia.
+ * @param idVenta Id de la venta anulada.
+ */
+export function crearErrorEntregaDeVentaAnulada(idVenta: number): ErrorNegocioConCodigo {
+  return {
+    ...crearErrorNegocio(`La venta ${idVenta} está anulada: no se puede cambiar la entrega`, 409),
+    codigo: CODIGO_VENTA_ANULADA,
+  };
+}
+
 // --- GUARDA DE TIPO ---
 
 /**

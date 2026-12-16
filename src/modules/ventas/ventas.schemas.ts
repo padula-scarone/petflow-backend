@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { telefonoSchema } from "../../shared/telefono.js";
 import { textoLibre } from "../inventario/inventario.texto.js";
 
 // --- HELPERS DE VALIDACIÓN ---
@@ -107,6 +108,22 @@ export const DIRECCION_ENVIO_LONGITUD_MAXIMA = 200;
 /** Largo máximo de `destinatarioEnvio`: coincide con la columna `ventas.destinatario_envio` (VARCHAR(100)). */
 export const DESTINATARIO_ENVIO_LONGITUD_MAXIMA = 100;
 
+// --- SEGUIMIENTO DEL ENVIO ---
+// Va antes de `registrarVentaSchema` porque se evalúa al cargar el módulo: usarlo más arriba que su declaración fallaría.
+
+/** Quién lleva el envío: los mismos valores que admite el `CHECK` `ventas_tipo_envio_check`. */
+export const TIPOS_ENVIO = ["PROPIO", "UBER"] as const;
+
+/** Largo máximo de `notasEnvio`: coincide con la columna `ventas.notas_envio` (VARCHAR(200)). */
+export const NOTAS_ENVIO_LONGITUD_MAXIMA = 200;
+
+/** Datos de seguimiento que solo tienen sentido con envío, con el mensaje que recibe cada uno si la venta es con retiro. */
+const CAMPOS_SEGUIMIENTO_ENVIO = [
+  ["tipoEnvio", "Una venta con retiro no admite tipo de envío"],
+  ["telefonoEnvio", "Una venta con retiro no admite teléfono de envío"],
+  ["notasEnvio", "Una venta con retiro no admite notas de envío"],
+] as const;
+
 // --- HORARIO DE ENTREGA ---
 // Va antes de `registrarVentaSchema` porque se evalúa al cargar el módulo: usarlo más arriba que su declaración fallaría.
 
@@ -131,6 +148,9 @@ export const horaDelDiaSchema = z
  * personal: ningún mensaje de validación repite el valor recibido (RNF-VENTAS-03).
  * `destinatarioEnvio` (1 a 100, recortado) es obligatorio con ENVIO y no se admite con RETIRO; tiene el mismo trato de dato
  * personal. Omitido con ENVIO pide el destinatario; `null` no equivale a omitido: se rechaza como tipo incorrecto.
+ * `tipoEnvio` (PROPIO o UBER), `telefonoEnvio` (mismo formato y normalización que el de un deudor) y `notasEnvio` (1 a 200,
+ * recortado) son opcionales con ENVIO y no se admiten con RETIRO. En los tres, omitido y `null` equivalen a "sin dato".
+ * El teléfono y las notas son datos personales: mismo trato que la dirección.
  * `fechaEstimadaPago` (`AAAA-MM-DD`) es opcional y nula equivale a omitida ("sin fecha"); solo se admite en un fiado:
  * una venta de contado con fecha no nula es 400. Que no sea anterior a hoy lo verifica el service (depende del reloj).
  * `fechaEntrega` (`AAAA-MM-DD`) es obligatoria con ENVIO y no se admite con RETIRO. `horaEntregaDesde` y `horaEntregaHasta`
@@ -165,6 +185,14 @@ export const registrarVentaSchema = z
         `El destinatario de envío admite hasta ${DESTINATARIO_ENVIO_LONGITUD_MAXIMA} caracteres`,
       )
       .optional(),
+    // Seguimiento del envío. `nullish`: null es "sin dato", igual que omitirlo. Que no vengan con RETIRO lo exige el superRefine
+    tipoEnvio: z.enum(TIPOS_ENVIO, { error: "El tipo de envío debe ser PROPIO o UBER" }).nullish(),
+    telefonoEnvio: telefonoSchema.nullish(),
+    // `textoLibre` rechaza el carácter nulo (la base no lo admite), normaliza a NFC y recorta antes de medir
+    notasEnvio: textoLibre("Las notas del envío deben ser texto", "El texto de las notas del envío")
+      .min(1, "Las notas del envío no pueden estar vacías")
+      .max(NOTAS_ENVIO_LONGITUD_MAXIMA, `Las notas del envío admiten hasta ${NOTAS_ENVIO_LONGITUD_MAXIMA} caracteres`)
+      .nullish(),
     // Cuándo quiere recibir el envío. `nullish`: null es "sin dato", igual que omitirlo; la obligatoriedad va en el superRefine
     fechaEntrega: fechaCalendarioSchema.nullish(),
     horaEntregaDesde: horaDelDiaSchema.nullish(),
@@ -221,6 +249,15 @@ export const registrarVentaSchema = z
         path: ["destinatarioEnvio"],
         message: "Una venta con retiro no admite destinatario de envío",
       });
+    }
+
+    // El seguimiento del envío es opcional con ENVIO, pero con RETIRO no hay envío que seguir: se marca cada dato enviado
+    if (data.modalidadEntrega === "RETIRO") {
+      for (const [campo, mensaje] of CAMPOS_SEGUIMIENTO_ENVIO) {
+        if (data[campo] != null) {
+          ctx.addIssue({ code: "custom", path: [campo], message: mensaje });
+        }
+      }
     }
 
     // La fecha de entrega también va de la mano de la modalidad: el envío la necesita y el retiro no la admite.
@@ -370,6 +407,9 @@ export const liquidarFiadoSchema = z
 /** Estados que se pueden filtrar en el historial. Incluye ANULADA: sin filtro se devuelven todos. */
 export const ESTADOS_VENTA_HISTORIAL = ["COMPLETADA", "PENDIENTE_PAGO", "ANULADA"] as const;
 
+/** Valores del filtro `estadoEntrega`: envíos no anulados sin marca de entrega (PENDIENTE) o con ella (ENTREGADO). */
+export const ESTADOS_ENTREGA = ["PENDIENTE", "ENTREGADO"] as const;
+
 /** Tamaño de página cuando el cliente no lo indica. */
 export const CANTIDAD_POR_PAGINA_PREDETERMINADA = 20;
 
@@ -478,6 +518,7 @@ export const consultarHistorialSchema = z
     origen: z.enum(ORIGENES_VENTA_HISTORIAL).optional(),
     // Mismos valores que el alta (`MODALIDADES_ENTREGA`), así el filtro no puede divergir del campo que filtra
     modalidadEntrega: z.enum(MODALIDADES_ENTREGA).optional(),
+    estadoEntrega: z.enum(ESTADOS_ENTREGA).optional(),
     medioPago: medioPagoHistorialSchema.optional(),
     textoCliente: z.string().trim().max(TEXTO_CLIENTE_LONGITUD_MAXIMA).optional(),
     numeroComprobante: z.string().trim().max(NUMERO_COMPROBANTE_LONGITUD_MAXIMA).optional(),
@@ -505,6 +546,22 @@ export const consultarHistorialSchema = z
  */
 export const consultarVentaSchema = z.object({
   idVenta: enteroDesdeTexto(1, ID_VENTA_MAXIMO),
+});
+
+// --- MARCA DE ENTREGA ---
+
+/**
+ * Contrato de entrada del parámetro de ruta de `PATCH /api/ventas/:idVenta/entrega`.
+ * Reutiliza el de la consulta, así el tope del id no puede divergir entre rutas.
+ */
+export const marcarEntregaParametrosSchema = consultarVentaSchema;
+
+/**
+ * Contrato de entrada del body de `PATCH /api/ventas/:idVenta/entrega`: `true` marca el envío como entregado y `false`
+ * quita la marca. Las claves desconocidas (por ejemplo `idUsuario`) se descartan: quien marca sale siempre del token.
+ */
+export const marcarEntregaCuerpoSchema = z.object({
+  entregado: z.boolean({ error: "El campo entregado es obligatorio y debe ser true o false" }),
 });
 
 // --- COBRO DE FIADO: PARÁMETRO DE RUTA ---

@@ -8,9 +8,18 @@ import {
   consultarVentaSchema,
   liquidarFiadoParametrosSchema,
   liquidarFiadoSchema,
+  marcarEntregaCuerpoSchema,
+  marcarEntregaParametrosSchema,
   registrarVentaSchema,
 } from "./ventas.schemas.js";
-import { anularVenta, consultarHistorial, consultarVenta, liquidarFiado, registrarVenta } from "./ventas.service.js";
+import {
+  anularVenta,
+  consultarHistorial,
+  consultarVenta,
+  liquidarFiado,
+  marcarEntrega,
+  registrarVenta,
+} from "./ventas.service.js";
 
 // --- FUNCIONES AUXILIARES ---
 
@@ -41,8 +50,8 @@ function construirRespuestaValidacion(mensaje: string, incidencias: ReadonlyArra
  * Responde un error de negocio con su código HTTP y su mensaje.
  * Solo los errores que traen `codigo` lo suman: el de un deudor inexistente (`DEUDOR_NO_ENCONTRADO`, en el alta),
  * los de un descuento del catálogo (`DESCUENTO_NO_ENCONTRADO` y `DESCUENTO_INACTIVO`, en el alta),
- * el de un fiado con cobros (`FIADO_CON_COBROS`, en Liquidar Fiado) y, en la anulación, `PLAZO_VENCIDO`,
- * `VENTA_CON_CAMBIOS` y `CAJA_DEL_COBRO_CERRADA`. Todos los demás mantienen el formato de siempre
+ * el de un fiado con cobros (`FIADO_CON_COBROS`, en Liquidar Fiado), en la anulación `PLAZO_VENCIDO`,
+ * `VENTA_CON_CAMBIOS` y `CAJA_DEL_COBRO_CERRADA`, y en la marca de entrega `VENTA_SIN_ENVIO` y `VENTA_ANULADA`. Todos los demás mantienen el formato de siempre
  * `{ exito: false, mensaje }`, sin `codigo`.
  * @returns `true` si el valor era un error de negocio y ya se respondió; `false` si hay que relanzarlo.
  */
@@ -146,6 +155,41 @@ export async function getConsultarVenta(req: Request, res: Response): Promise<vo
     // Igual que en los otros handlers: el 404 de negocio se traduce y cualquier otro valor sube a Express
     if (esErrorNegocio(errorCapturado)) {
       res.status(errorCapturado.status).json({ exito: false, mensaje: errorCapturado.mensaje });
+      return;
+    }
+    throw errorCapturado;
+  }
+}
+
+/**
+ * Handler de `PATCH /api/ventas/:idVenta/entrega`: marca un envío como entregado o quita la marca.
+ * Valida el parámetro de ruta y el body, y delega en el service. No contiene reglas de negocio ni exige caja abierta.
+ * La sesión y el rol los exige `requerirRol` en la ruta. Quien marca es el usuario del token; un `idUsuario` en el body
+ * se ignora.
+ * Respuestas: 200 `{ exito, mensaje, idVenta, fechaHoraEntregado }`; 400 con detalle por campo si el id o el body son
+ * inválidos; 404 si la venta no existe; 409 si es con retiro (`codigo` `VENTA_SIN_ENVIO`) o está anulada (`VENTA_ANULADA`).
+ */
+export async function patchMarcarEntrega(req: Request, res: Response): Promise<void> {
+  const parseoParametros = marcarEntregaParametrosSchema.safeParse(req.params);
+  if (!parseoParametros.success) {
+    res.status(400).json(construirRespuestaValidacion("Parámetros de ruta inválidos", parseoParametros.error.issues));
+    return;
+  }
+
+  // Sin body, `req.body` queda en undefined: se trata como objeto vacío para que el error salga en el campo "entregado"
+  const parseoCuerpo = marcarEntregaCuerpoSchema.safeParse(req.body ?? {});
+  if (!parseoCuerpo.success) {
+    res.status(400).json(construirRespuestaValidacion("Datos de entrega inválidos", parseoCuerpo.error.issues));
+    return;
+  }
+
+  const sesion = res.locals.sesion as SesionAutenticada;
+
+  try {
+    const resultado = await marcarEntrega({ ...parseoParametros.data, ...parseoCuerpo.data, idUsuario: sesion.idUsuario });
+    res.status(200).json(resultado);
+  } catch (errorCapturado) {
+    if (responderErrorNegocio(res, errorCapturado)) {
       return;
     }
     throw errorCapturado;
