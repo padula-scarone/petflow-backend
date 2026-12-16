@@ -4249,7 +4249,7 @@ export const openapiDocument = {
             content: {
               "application/json": {
                 schema: {
-                  oneOf: [errorValidacion, errorNegocio, crearEsquemaErrorConCodigo("DESCUENTO_INACTIVO", "El descuento 3 está inactivo")],
+                  anyOf: [errorValidacion, errorNegocio, crearEsquemaErrorConCodigo("DESCUENTO_INACTIVO", "El descuento 3 está inactivo")],
                 },
               },
             },
@@ -4261,7 +4261,7 @@ export const openapiDocument = {
             content: {
               "application/json": {
                 schema: {
-                  oneOf: [errorNegocio, deudorInexistente, crearEsquemaErrorConCodigo("DESCUENTO_NO_ENCONTRADO", "El descuento 99 no existe")],
+                  anyOf: [errorNegocio, deudorInexistente, crearEsquemaErrorConCodigo("DESCUENTO_NO_ENCONTRADO", "El descuento 99 no existe")],
                 },
               },
             },
