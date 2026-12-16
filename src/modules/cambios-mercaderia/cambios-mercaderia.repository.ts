@@ -2,8 +2,12 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { convertirFechaHorarioEntrega, SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { esVentaFiada } from "../../shared/es-fiado.js";
+import { LIMITES_TRANSACCION_LECTURA } from "../../shared/limites-transaccion.js";
 import { prisma } from "../../shared/prisma.js";
-import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
+import {
+  ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS,
+  TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS,
+} from "../../shared/transaccion-bloqueo-venta.js";
 import {
   crearErrorCambioYaAnulado,
   crearErrorSinCajaParaCambio,
@@ -213,7 +217,7 @@ export async function registrarCambioAtomico(
       },
       detalle,
     };
-  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS });
+  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS, maxWait: ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS });
 }
 
 // --- ALTA DE REEMBOLSO ---
@@ -290,7 +294,7 @@ export async function registrarReembolsoAtomico(
     }
 
     return { persistido: calculo, detalle };
-  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS });
+  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS, maxWait: ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS });
 }
 
 // --- ANULACIÓN DE CAMBIO ---
@@ -427,7 +431,7 @@ export async function anularCambioAtomico(
       throw new Error(`No se pudo releer el cambio ${input.idCambio} recién anulado`);
     }
     return detalle;
-  });
+  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS, maxWait: ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS });
 }
 
 // --- LECTURAS AUXILIARES ---
@@ -694,7 +698,7 @@ export async function buscarHistorialCambios(
       }),
       prisma.cambioMercaderia.count({ where: condicion }),
     ],
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_LECTURA },
   );
 
   return {
@@ -851,5 +855,6 @@ async function leerDetalleCambio(transaccion: ClienteTransaccion, idCambio: numb
 export async function buscarDetalleCambio(idCambio: number): Promise<CambioDetalleLeido | null> {
   return prisma.$transaction((transaccion) => leerDetalleCambio(transaccion, idCambio), {
     isolationLevel: "RepeatableRead",
+    ...LIMITES_TRANSACCION_LECTURA,
   });
 }

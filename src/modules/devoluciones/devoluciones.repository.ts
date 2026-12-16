@@ -1,6 +1,7 @@
 import { Prisma } from "../../generated/prisma/client.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { esVentaFiada } from "../../shared/es-fiado.js";
+import { LIMITES_TRANSACCION_LECTURA } from "../../shared/limites-transaccion.js";
 import { prisma } from "../../shared/prisma.js";
 import { TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS } from "../../shared/transaccion-bloqueo-venta.js";
 import type { MedioPagoParaCambio, VentaParaReembolso } from "../cambios-mercaderia/cambios-mercaderia.types.js";
@@ -845,7 +846,7 @@ export async function buscarHistorialDevoluciones(
       `),
     ],
     // RepeatableRead: las dos sentencias ven la misma foto aunque entre una devolucion nueva a mitad de camino
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_LECTURA },
   );
 
   return {

@@ -1,9 +1,9 @@
 // --- TRANSACCIONES QUE BLOQUEAN UNA VENTA ---
 
 /**
- * Tiempo máximo, en milisegundos, de las transacciones interactivas que compiten por la fila de una venta: el alta de un
- * cambio de mercadería, el alta de un reembolso, el alta de una devolución con renglones, la anulación de la venta y la
- * anulación de un cobro de fiados (opción `timeout` de `prisma.$transaction`).
+ * Tiempo máximo, en milisegundos, de las transacciones interactivas que escriben y bloquean filas (opción `timeout` de
+ * `prisma.$transaction`): las que compiten por la fila de una venta (alta de cambio, de reembolso, de devolución y de cobro
+ * de fiados, Liquidar Fiado, anulación de la venta y de un cobro) y la anulación de un cambio, que bloquea sus productos.
  *
  * Por qué no alcanza el predeterminado de Prisma (5 s): ante dos pedidos simultáneos sobre la misma venta, el segundo
  * espera el bloqueo mientras corre SU propio tiempo, así que gasta lo que tarda el primero más lo suyo. Con unos 230 ms por
@@ -16,9 +16,9 @@
 export const TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS = 15_000;
 
 /**
- * Cuánto se espera una conexión libre, en milisegundos, para empezar una anulación que bloquea una venta: la de un cobro
- * o la de la venta (opción `maxWait`). Es mayor que el predeterminado de Prisma (2000) porque abrir una conexión fría
- * contra Supabase ya consume cerca de 1,2 s.
+ * Cuánto se espera una conexión libre, en milisegundos, para empezar esas mismas transacciones (opción `maxWait`). Es mayor
+ * que el predeterminado de Prisma (2000) porque abrir una conexión fría contra Supabase ya consume cerca de 1,2 s. El alta
+ * de devolución y su anulación usan su propia constante, con el mismo valor.
  */
 export const ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS = 10_000;
 
