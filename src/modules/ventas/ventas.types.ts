@@ -76,6 +76,16 @@ export type MedioPagoVigente = {
   ajusteBp: number;
 };
 
+/** Descuento del catálogo tal como se lee dentro de la transacción del alta. */
+export type DescuentoVigente = {
+  idDescuento: number;
+  /** Nombre vigente: queda copiado como motivo del descuento de la venta. */
+  nombre: string;
+  /** Porcentaje exacto, mayor que 0 y menor que 100. */
+  porcentaje: Decimal;
+  activo: boolean;
+};
+
 // --- RESULTADO DEL CÁLCULO ---
 
 /** Una línea de la venta con el precio y costo congelados. */
@@ -105,7 +115,12 @@ export type TotalesVentaCalculados = {
   /** Vacío en un fiado. Cada pago trae monto recibido y vuelto (nulos si no aplican). */
   pagos: PagoCobroCalculado[];
   subtotalBrutoCentavos: number;
+  /** Importe descontado: el manual o el calculado con el descuento del catálogo. */
   descuentoManualCentavos: number;
+  /** Motivo a guardar: el del body o el nombre del descuento del catálogo. Nulo sin descuento. */
+  motivoDescuento: string | null;
+  /** Descuento del catálogo aplicado; nulo si no se usó ninguno. */
+  idDescuento: number | null;
   /** Fiado: subtotal − descuento. Cobrada: suma de los montos finales de los pagos. */
   montoTotalCentavos: number;
   estado: EstadoVenta;

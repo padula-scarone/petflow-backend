@@ -136,6 +136,8 @@ export const horaDelDiaSchema = z
  * `fechaEntrega` (`AAAA-MM-DD`) es obligatoria con ENVIO y no se admite con RETIRO. `horaEntregaDesde` y `horaEntregaHasta`
  * (`HH:MM`) son opcionales e independientes, tampoco se admiten con RETIRO y `desde` no puede ser posterior a `hasta` (iguales
  * sí). En los tres, omitido y `null` equivalen a "sin dato". Que la fecha no sea anterior a hoy lo verifica el service.
+ * `idDescuento` (un descuento del catálogo) es opcional y excluye a `descuentoManual` mayor que 0 y a `motivoDescuento`:
+ * el importe y el motivo los pone el servidor. Que exista y esté activo lo verifica el service.
  * Las reglas cruzadas del `superRefine` se evalúan aunque otro campo tenga un error de formato, pero Zod no las ejecuta si
  * algún campo tiene un tipo incorrecto, un enumerado inválido o falta un obligatorio: aparecen en el intento siguiente.
  * El vendedor no viaja en el body: sale del token. Si llega `idUsuario`, Zod lo descarta sin error (el objeto no es estricto).
@@ -183,6 +185,8 @@ export const registrarVentaSchema = z
       .min(1, "El motivo del descuento no puede estar vacío")
       .max(MOTIVO_DESCUENTO_LONGITUD_MAXIMA, `El motivo del descuento admite hasta ${MOTIVO_DESCUENTO_LONGITUD_MAXIMA} caracteres`)
       .optional(),
+    // Descuento del catálogo a aplicar. El tope es el de un integer: un id mayor haría fallar la consulta con 500
+    idDescuento: z.number().int().positive().max(ID_ENTERO_MAXIMO).optional(),
   })
   // Reglas que cruzan varios campos y no se pueden expresar en cada campo por separado
   .superRefine((data, ctx) => {
@@ -312,19 +316,38 @@ export const registrarVentaSchema = z
     // El motivo y el descuento van de la mano: con descuento el motivo es obligatorio y sin descuento no tiene sentido.
     // Si el motivo vino vacío ya lo rechazó su propio campo; aquí solo se cubre el caso de ausencia o contradicción.
     const hayDescuento = (data.descuentoManual ?? 0) > 0;
-    if (hayDescuento && data.motivoDescuento === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["motivoDescuento"],
-        message: "Un descuento manual requiere indicar el motivo",
-      });
-    }
-    if (!hayDescuento && data.motivoDescuento !== undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["motivoDescuento"],
-        message: "No se puede indicar un motivo sin descuento manual",
-      });
+    // Con un descuento del catálogo los dos campos manuales sobran (un importe 0 u omitido es válido). Las reglas de motivo
+    // no corren en ese caso, para no pedir un motivo que después se rechazaría
+    if (data.idDescuento !== undefined) {
+      if (hayDescuento) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["descuentoManual"],
+          message: "Con un descuento del catálogo no se admite descuento manual",
+        });
+      }
+      if (data.motivoDescuento !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["motivoDescuento"],
+          message: "Con un descuento del catálogo no se admite motivo del descuento",
+        });
+      }
+    } else {
+      if (hayDescuento && data.motivoDescuento === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["motivoDescuento"],
+          message: "Un descuento manual requiere indicar el motivo",
+        });
+      }
+      if (!hayDescuento && data.motivoDescuento !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["motivoDescuento"],
+          message: "No se puede indicar un motivo sin descuento manual",
+        });
+      }
     }
   });
 

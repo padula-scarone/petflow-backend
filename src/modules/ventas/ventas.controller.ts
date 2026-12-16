@@ -39,7 +39,8 @@ function construirRespuestaValidacion(mensaje: string, incidencias: ReadonlyArra
 
 /**
  * Responde un error de negocio con su código HTTP y su mensaje.
- * Solo los errores que traen `codigo` lo suman: el de un deudor inexistente (`DEUDOR_NO_ENCONTRADO`, en el alta)
+ * Solo los errores que traen `codigo` lo suman: el de un deudor inexistente (`DEUDOR_NO_ENCONTRADO`, en el alta),
+ * los de un descuento del catálogo (`DESCUENTO_NO_ENCONTRADO` y `DESCUENTO_INACTIVO`, en el alta),
  * el de un fiado con cobros (`FIADO_CON_COBROS`, en Liquidar Fiado) y, en la anulación, `PLAZO_VENCIDO`,
  * `VENTA_CON_CAMBIOS` y `CAJA_DEL_COBRO_CERRADA`. Todos los demás mantienen el formato de siempre
  * `{ exito: false, mensaje }`, sin `codigo`.
@@ -69,7 +70,8 @@ function responderErrorNegocio(res: Response, errorCapturado: unknown): boolean 
  * El vendedor es el usuario del token (`res.locals.sesion`, que deja `requerirRol`); un `idUsuario` en el body se ignora.
  * Respuestas: 201 si se registra (con el `deudor` y la `fechaEstimadaPago` si es un fiado); 400 con detalle por campo si el body es inválido
  * (incluidos una fecha estimada en una venta de contado, un envío sin fecha de entrega y un retiro con fecha u horario);
- * el código del error de negocio (400/404/409) si falla una regla de negocio; el 404 de un deudor inexistente suma `codigo`.
+ * el código del error de negocio (400/404/409) si falla una regla de negocio; el 404 de un deudor inexistente y los errores
+ * de un descuento del catálogo (404 inexistente, 400 inactivo) suman `codigo`.
  */
 export async function postRegistrarVenta(req: Request, res: Response): Promise<void> {
   // safeParse no lanza: permite responder el detalle de cada campo inválido

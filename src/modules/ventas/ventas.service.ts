@@ -5,8 +5,9 @@ import {
   liquidarFiadoAtomico,
   registrarVentaAtomica,
 } from "./ventas.repository.js";
-// Deuda técnica: importación entre módulos (deudores ya importa de ventas); el error debería vivir en `shared`
+// Deuda técnica: importación entre módulos (deudores y descuentos ya importan de ventas); los errores deberían vivir en `shared`
 import { crearErrorDeudorNoEncontrado } from "../deudores/deudores.errors.js";
+import { crearErrorDescuentoInactivo, crearErrorDescuentoNoEncontrado } from "../descuentos/descuentos.errors.js";
 import type { Deudor } from "../deudores/deudores.types.js";
 import { calcularMontoConAjuste } from "../../shared/ajuste-medio-pago.js";
 import { Decimal, redondearAMoneda } from "../../shared/decimal.js";
@@ -42,6 +43,7 @@ import type {
   ConsultarVentaResponse,
   DecisionAnulacion,
   DecisionReversionVenta,
+  DescuentoVigente,
   EstadoVentaHistorial,
   FilaHistorialVenta,
   FiltroHistorialVentas,
@@ -81,6 +83,9 @@ export const LIMITE_MINUTOS_ANULACION = 15;
 /** Milisegundos que dura un minuto, para convertir la ventana a un instante. */
 const MILISEGUNDOS_POR_MINUTO = 60_000;
 
+/** Máximo de `ventas.descuento_manual` (numeric(10,2)), en centavos: más allá, la base falla con 500. */
+const DESCUENTO_MAXIMO_CENTAVOS = 9_999_999_999;
+
 /** Renglones de cada venta que muestra la tarjeta del historial. */
 const CANTIDAD_PRODUCTOS_EN_HISTORIAL = 2;
 
@@ -95,9 +100,9 @@ const CANTIDAD_PRODUCTOS_EN_HISTORIAL = 2;
  * @throws {ErrorNegocio} Si alguna regla de negocio no se cumple (nada queda escrito).
  */
 export async function registrarVenta(input: RegistrarVentaInput): Promise<RegistrarVentaResponse> {
-  const venta = await registrarVentaAtomica(input, (productos, medios, deudor) =>
+  const venta = await registrarVentaAtomica(input, (productos, medios, deudor, descuento) =>
     // El reloj se toma aquí, dentro de la transacción, y se inyecta: `calcularVenta` sigue siendo pura (decide qué es "hoy")
-    calcularVenta(input, productos, medios, deudor, new Date()),
+    calcularVenta(input, productos, medios, deudor, descuento, new Date()),
   );
 
   const esFiado = venta.estado === "PENDIENTE_PAGO";
@@ -138,18 +143,22 @@ export async function registrarVenta(input: RegistrarVentaInput): Promise<Regist
  * @param productos Productos leídos de la BD con sus valores vigentes.
  * @param medios Medios de pago leídos de la BD, con su tipo.
  * @param deudor Deudor leído de la BD para `input.idDeudor`, o `null` si el body no lo trajo o no existe.
+ * @param descuento Descuento leído de la BD para `input.idDescuento`, o `null` si el body no lo trajo o no existe.
  * @param ahora Instante actual del servidor: define qué día es "hoy" en Argentina para validar la fecha estimada de pago
  * y la fecha de entrega.
  * @returns Líneas, pagos (con recibido y vuelto si corresponde), totales y estado final de la venta.
  * @throws {ErrorNegocio} Deudor inexistente (404), fecha estimada de pago o fecha de entrega anterior a hoy (400), producto o
  * medio inexistente/inactivo, cantidad inválida, descuento excesivo, pagos que no cuadran, stock insuficiente en algún producto,
- * monto recibido en un medio que no es efectivo o menor al monto final. Se lanza como objeto puro, no como Error.
+ * monto recibido en un medio que no es efectivo o menor al monto final. Con un descuento del catálogo, además: inexistente
+ * (404), inactivo (400), o importe mayor o igual al subtotal o mayor al máximo de la columna (400).
+ * Se lanza como objeto puro, no como Error.
  */
 export function calcularVenta(
   input: RegistrarVentaInput,
   productos: ProductoVigente[],
   medios: MedioPagoVigente[],
   deudor: Deudor | null,
+  descuento: DescuentoVigente | null,
   ahora: Date,
 ): TotalesVentaCalculados {
   // Primera comprobación: un deudor inexistente (404) no puede quedar tapado por un error de stock o de producto.
@@ -157,6 +166,10 @@ export function calcularVenta(
   if (input.idDeudor !== undefined && deudor === null) {
     throw crearErrorDeudorNoEncontrado(input.idDeudor);
   }
+
+  // El descuento del catálogo se valida junto con el deudor, antes de recorrer los ítems: no se llega a descontar stock
+  const descuentoDelCatalogo =
+    input.idDescuento === undefined ? null : exigirDescuentoAplicable(input.idDescuento, descuento);
 
   // La fecha estimada de pago no puede ser anterior a hoy (en hora de Argentina); hoy sí vale. Va antes de recorrer los ítems:
   // si se rechaza no se llegó a descontar stock. Es solo informativa: no cambia ningún cálculo posterior.
@@ -206,8 +219,14 @@ export function calcularVenta(
 
   const subtotalBrutoCentavos = lineas.reduce((suma, linea) => suma + linea.subtotalCentavos, 0);
 
-  // El descuento manual es un monto fijo y no puede dejar el total en negativo
-  const descuentoManualCentavos = aCentavos(input.descuentoManual ?? 0);
+  // El descuento manual es un monto fijo y no puede dejar el total en negativo.
+  // Con un descuento del catálogo el importe sale de su porcentaje y el motivo, de su nombre vigente
+  const descuentoManualCentavos =
+    descuentoDelCatalogo === null
+      ? aCentavos(input.descuentoManual ?? 0)
+      : calcularImporteDescuentoCatalogo(subtotalBrutoCentavos, descuentoDelCatalogo.porcentaje);
+  const motivoDescuento = descuentoDelCatalogo === null ? (input.motivoDescuento ?? null) : descuentoDelCatalogo.nombre;
+  const idDescuento = descuentoDelCatalogo === null ? null : descuentoDelCatalogo.idDescuento;
   if (descuentoManualCentavos > subtotalBrutoCentavos) {
     throw crearErrorNegocio("El descuento no puede superar el subtotal", 400);
   }
@@ -220,6 +239,8 @@ export function calcularVenta(
       pagos: [],
       subtotalBrutoCentavos,
       descuentoManualCentavos,
+      motivoDescuento,
+      idDescuento,
       montoTotalCentavos: aCobrarCentavos,
       estado: "PENDIENTE_PAGO",
     };
@@ -237,10 +258,53 @@ export function calcularVenta(
     pagos,
     subtotalBrutoCentavos,
     descuentoManualCentavos,
+    motivoDescuento,
+    idDescuento,
     // El total es lo que paga el cliente, recargos incluidos
     montoTotalCentavos: pagos.reduce((suma, pago) => suma + pago.montoFinalCentavos, 0),
     estado: "COMPLETADA",
   };
+}
+
+// --- DESCUENTO DEL CATÁLOGO ---
+
+/**
+ * Exige que el descuento pedido exista y esté activo.
+ * @param idDescuento Id que trajo el body.
+ * @param descuento Lo leído de la BD para ese id, o `null`.
+ * @returns El descuento, listo para aplicar.
+ * @throws {ErrorNegocio} 404 `DESCUENTO_NO_ENCONTRADO` o 400 `DESCUENTO_INACTIVO`.
+ */
+function exigirDescuentoAplicable(idDescuento: number, descuento: DescuentoVigente | null): DescuentoVigente {
+  if (descuento === null) {
+    throw crearErrorDescuentoNoEncontrado(idDescuento);
+  }
+  if (!descuento.activo) {
+    throw crearErrorDescuentoInactivo(idDescuento);
+  }
+  return descuento;
+}
+
+/**
+ * Calcula el importe de un descuento del catálogo: subtotal × porcentaje / 100, al centavo y con la mitad hacia arriba.
+ * @param subtotalBrutoCentavos Subtotal de la venta, en centavos enteros.
+ * @param porcentaje Porcentaje exacto del descuento.
+ * @returns El importe en centavos enteros.
+ * @throws {ErrorNegocio} 400 si el importe redondeado alcanza el subtotal o no entra en `descuento_manual`.
+ */
+function calcularImporteDescuentoCatalogo(subtotalBrutoCentavos: number, porcentaje: Decimal): number {
+  // Se opera con Decimal: el producto no pasa por coma flotante ni por enteros fuera del rango seguro
+  const importeCentavos = new Decimal(subtotalBrutoCentavos)
+    .times(porcentaje)
+    .div(100)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  if (importeCentavos.gte(subtotalBrutoCentavos)) {
+    throw crearErrorNegocio("El descuento del catálogo no puede ser mayor o igual al subtotal", 400);
+  }
+  if (importeCentavos.gt(DESCUENTO_MAXIMO_CENTAVOS)) {
+    throw crearErrorNegocio("El importe del descuento supera el máximo admitido", 400);
+  }
+  return importeCentavos.toNumber();
 }
 
 // --- CÁLCULO PURO DE PAGOS ---

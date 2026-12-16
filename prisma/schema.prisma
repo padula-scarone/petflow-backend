@@ -267,8 +267,8 @@ model Venta {
   fechaHoraAnulacion DateTime?       @map("fecha_hora_anulacion") @db.Timestamptz(6)
   idUsuarioAnulacion Int?            @map("id_usuario_anulacion")
   motivoAnulacion    String?         @map("motivo_anulacion") @db.VarChar(200)
-  // Descuento del catalogo aplicado a la venta. La columna ya existe en la base, pero el modulo de ventas todavia no la
-  // escribe ni la usa: queda nula
+  // Descuento del catalogo aplicado en el alta. El importe y el nombre vigente quedan copiados en descuentoManual y
+  // motivoDescuento; nulo en ventas sin descuento del catalogo
   idDescuento        Int?            @map("id_descuento")
 
   usuario  Usuario      @relation(fields: [idUsuario], references: [idUsuario])
