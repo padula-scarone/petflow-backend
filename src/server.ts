@@ -15,7 +15,12 @@ import { productosRouter } from "./modules/inventario/productos/productos.routes
 import { proveedoresRouter } from "./modules/inventario/proveedores/proveedores.routes.js";
 import { ventasRouter } from "./modules/ventas/ventas.routes.js";
 import { configurarZodEnCastellano } from "./shared/configuracion-zod.js";
-import { manejarErrorInesperado, manejarErrorLecturaCuerpo, manejarRutaInexistente } from "./shared/manejo-errores.js";
+import {
+  manejarErrorInesperado,
+  manejarErrorLecturaCuerpo,
+  manejarErrorUrlInvalida,
+  manejarRutaInexistente,
+} from "./shared/manejo-errores.js";
 import { openapiDocument } from "./shared/openapi.js";
 import { getSalud } from "./shared/salud.js";
 
@@ -66,6 +71,8 @@ app.use("/api/medios-pago", cajaRouter);
 app.use(manejarRutaInexistente);
 // Errores de lectura del cuerpo (JSON inválido, cuerpo muy grande, codificación no soportada)
 app.use(manejarErrorLecturaCuerpo);
+// URL mal codificada (ej. %ZZ): 400 en lugar de caer en el 500 genérico
+app.use(manejarErrorUrlInvalida);
 // Último recurso: cualquier otro error responde 500 genérico, con el detalle solo en la consola
 app.use(manejarErrorInesperado);
 

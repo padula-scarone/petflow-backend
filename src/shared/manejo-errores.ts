@@ -31,6 +31,9 @@ const MENSAJE_CUERPO_DEMASIADO_GRANDE = "El cuerpo de la petición supera el tam
 /** Mensaje del 415 por codificacion no soportada. */
 const MENSAJE_CODIFICACION_NO_SOPORTADA = "La codificación del cuerpo de la petición no está soportada";
 
+/** Mensaje del 400 por una URL mal codificada (`%ZZ`, UTF-8 cortado). Fijo: nunca repite lo recibido. */
+const MENSAJE_URL_INVALIDA = "La URL de la petición tiene una codificación inválida";
+
 /** Mensaje del 500: generico a proposito, para no filtrar detalles internos al cliente. */
 const MENSAJE_ERROR_INTERNO = "Error interno del servidor";
 
@@ -70,6 +73,15 @@ function esErrorLecturaCuerpo(valor: unknown): valor is ErrorLecturaCuerpo {
  */
 function esErrorJsonInvalido(valor: unknown): boolean {
   return valor instanceof SyntaxError && "status" in valor && valor.status === 400;
+}
+
+/**
+ * Indica si el error es el del router de Express al decodificar un parametro de la URL: un `URIError` al que le
+ * agrega `status` 400. Un `URIError` propio del codigo no trae `status`: es un bug y sigue en 500.
+ * @param valor Error capturado.
+ */
+function esErrorUrlInvalida(valor: unknown): boolean {
+  return valor instanceof URIError && "status" in valor && valor.status === 400;
 }
 
 // --- MANEJADORES ---
@@ -114,6 +126,23 @@ export function manejarErrorLecturaCuerpo(errorCapturado: unknown, _req: Request
 
   // No es un error de lectura del cuerpo: lo atiende el manejador siguiente
   next(errorCapturado);
+}
+
+/**
+ * Manejador de una URL mal codificada: responde 400 con un mensaje fijo, haya o no sesion, porque el router falla al
+ * comparar la ruta, antes de llegar a la autenticacion. Cualquier otro error pasa al siguiente manejador sin tocarse.
+ * No lo registra en consola: es un error del cliente y su `message` repite lo recibido.
+ * Firma de 4 argumentos: es lo que permite a Express reconocerlo como manejador de errores.
+ */
+export function manejarErrorUrlInvalida(errorCapturado: unknown, _req: Request, res: Response, next: NextFunction): void {
+  // Con los encabezados ya enviados no se puede responder de nuevo; lo resuelve el manejador siguiente
+  if (res.headersSent || !esErrorUrlInvalida(errorCapturado)) {
+    next(errorCapturado);
+    return;
+  }
+
+  const respuesta: RespuestaError = { exito: false, mensaje: MENSAJE_URL_INVALIDA };
+  res.status(400).json(respuesta);
 }
 
 /**

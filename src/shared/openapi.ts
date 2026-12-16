@@ -3943,7 +3943,11 @@ export const openapiDocument = {
   info: {
     title: "PetFlow API",
     version: "1.0.0",
-    description: "API del Sistema de Gestión ERP de Mundo Mascotas.",
+    // La nota del 400 de URL va aca porque vale para toda ruta con parametros, no para una operacion en particular
+    description:
+      "API del Sistema de Gestión ERP de Mundo Mascotas.\n\n" +
+      "Una URL con codificación inválida (por ejemplo `/api/productos/%ZZ`) responde 400 `{ exito: false, mensaje }` " +
+      "con un mensaje fijo, con o sin sesión.",
   },
   tags: [
     { name: "Seguridad", description: "Inicio de sesión y control de acceso" },
