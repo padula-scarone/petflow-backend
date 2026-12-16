@@ -803,6 +803,18 @@ const ventaConsultada = {
         telefonoEnvio,
         notasEnvio,
         fechaHoraEntregado,
+        usuarioEntregado: {
+          type: "object",
+          nullable: true,
+          description:
+            "Quien marcó el envío como entregado. Nulo con `RETIRO` y mientras está pendiente; anular la venta no lo borra. " +
+            "No va en el historial",
+          properties: {
+            idUsuario: { type: "integer", example: 2 },
+            nombre: { type: "string", example: "Gestor Comercial Demo" },
+          },
+          required: ["idUsuario", "nombre"],
+        },
         clienteReferencia: {
           type: "string",
           nullable: true,
@@ -958,6 +970,7 @@ const ventaConsultada = {
         "telefonoEnvio",
         "notasEnvio",
         "fechaHoraEntregado",
+        "usuarioEntregado",
         "clienteReferencia",
         "deudor",
         "fechaEstimadaPago",
@@ -3943,7 +3956,11 @@ export const openapiDocument = {
   info: {
     title: "PetFlow API",
     version: "1.0.0",
-    description: "API del Sistema de Gestión ERP de Mundo Mascotas.",
+    // La nota del 400 de URL va aca porque vale para toda ruta con parametros, no para una operacion en particular
+    description:
+      "API del Sistema de Gestión ERP de Mundo Mascotas.\n\n" +
+      "Una URL con codificación inválida (por ejemplo `/api/productos/%ZZ`) responde 400 `{ exito: false, mensaje }` " +
+      "con un mensaje fijo, con o sin sesión.",
   },
   tags: [
     { name: "Seguridad", description: "Inicio de sesión y control de acceso" },

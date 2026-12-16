@@ -2,6 +2,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { convertirFechaHorarioEntrega, SELECCION_DATOS_ENVIO_VENTA } from "../../shared/datos-envio-venta.js";
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto } from "../../shared/fecha-calendario.js";
+import { LIMITES_TRANSACCION_LECTURA } from "../../shared/limites-transaccion.js";
 import { formatearNumeroPago } from "../../shared/numeracion-comprobantes.js";
 import { convertirRenglonCobroLeido, SELECCION_RENGLON_COBRO } from "../../shared/pagos-fiado.js";
 import { prisma } from "../../shared/prisma.js";
@@ -83,13 +84,6 @@ const SELECCION_FIADO_CON_PAGOS = {
 
 /** Fila de venta leida con `SELECCION_FIADO_CON_PAGOS`. */
 type FiadoConPagosDePrisma = Prisma.VentaGetPayload<{ select: typeof SELECCION_FIADO_CON_PAGOS }>;
-
-/**
- * Tiempo maximo de la transaccion del cobro, en milisegundos (el predeterminado de Prisma, escrito a proposito).
- * Incluye la espera del bloqueo de los fiados: si otro cobro los retiene mas que esto, la transaccion se aborta
- * y el cobro responde 409 `COBRO_SIMULTANEO` sin haber guardado nada.
- */
-const TIEMPO_MAXIMO_TRANSACCION_COBRO_MS = 5000;
 
 /**
  * Tiempo maximo de la transaccion del listado de cobros de un deudor, en milisegundos. Son 8 sentencias en serie (con `BEGIN` y
@@ -350,7 +344,7 @@ export async function buscarPaginaCuentasCorrientes(
         ${condicion}
       `,
     ],
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_LECTURA },
   );
 
   return {
@@ -409,7 +403,7 @@ export async function buscarEstadoCuentaDeudor(idDeudor: number): Promise<Estado
       // Para la ficha: la misma condicion que el listado de cobros, asi coincide con su `totalRegistros`
       prisma.cobroDeudor.count({ where: construirCondicionCobrosDeudor(idDeudor) }),
     ],
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_LECTURA },
   );
 
   return { deudor, fiados: fiados.map(convertirFiadoConPagosLeido), cantidadFiadosSaldados, cantidadCobros };
@@ -486,7 +480,7 @@ export async function buscarFiadosSaldadosDeudor(
         totalRegistros,
       };
     },
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_LECTURA },
   );
 }
 
@@ -556,7 +550,7 @@ type CalcularCobro = (lectura: LecturaCobro) => CobroCalculado;
  * ve lo confirmado por quien tenia el bloqueo antes, asi que el segundo cobro calcula con la falta vigente y responde 409
  * (`MONTO_EXCEDE_FALTA` o `FIADO_NO_PENDIENTE`) en lugar de pagar de mas. El mismo bloqueo ordena este cobro con Liquidar Fiado y
  * con la anulacion de la venta (que toman la fila con su `updateMany`) y con la anulacion de un cobro (`anularCobroAtomico`,
- * que bloquea las mismas filas en el mismo orden). Si la espera supera `TIEMPO_MAXIMO_TRANSACCION_COBRO_MS`,
+ * que bloquea las mismas filas en el mismo orden). Si la espera supera `TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS`,
  * responde 409 `COBRO_SIMULTANEO` (reintentar).
  *
  * El fiado conserva `id_caja` en null y su `monto_total`: la caja vive en el cobro. Un fiado se completa (`COMPLETADA` y
@@ -727,7 +721,7 @@ export async function registrarCobroAtomico(input: RegistrarCobroInput, calcular
           },
         };
       },
-      { timeout: TIEMPO_MAXIMO_TRANSACCION_COBRO_MS },
+      { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS, maxWait: ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS },
     );
   } catch (errorCapturado) {
     // Un bloqueo que no se libero a tiempo (o un conflicto que la base aborto) no es un error del servidor: no se guardo nada
@@ -796,7 +790,7 @@ export async function buscarCobroPorId(idCobroDeudor: number): Promise<CobroLeid
           },
         },
       }),
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_LECTURA },
   );
 
   if (cobro === null) {

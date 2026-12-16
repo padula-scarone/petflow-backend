@@ -411,6 +411,12 @@ export type VendedorVenta = {
   nombre: string;
 };
 
+/** Quien marcó la entrega del envío, con el mismo formato que `vendedor`. */
+export type UsuarioEntregaVenta = {
+  idUsuario: number;
+  nombre: string;
+};
+
 /** Venta completa con sus ítems y pagos, tal como la entrega el repositorio. */
 export type VentaDetallada = {
   idVenta: number;
@@ -450,6 +456,8 @@ export type VentaDetallada = {
   renglonesCobro: RenglonCobroLeido[];
   /** Instante en que se marcó el envío como entregado; nulo con retiro y mientras está pendiente. */
   fechaHoraEntregado: Date | null;
+  /** Quien marcó la entrega; nulo mientras no esté marcada. */
+  usuarioEntregado: UsuarioEntregaVenta | null;
   // Suma la fecha y el horario de entrega, ya convertidos a texto por el repositorio, y los datos de seguimiento
 } & FechaHorarioEntrega &
   DatosSeguimientoEnvio;
@@ -547,6 +555,11 @@ export type VentaConsultada = {
   pagosFiado: PagoFiado[];
   /** Cuándo se marcó el envío como entregado (ISO 8601); nulo con retiro y mientras está pendiente. */
   fechaHoraEntregado: string | null;
+  /**
+   * Quien marcó la entrega; nulo con retiro y mientras está pendiente. Anular la venta no lo borra. Solo en el detalle:
+   * no va en el historial.
+   */
+  usuarioEntregado: UsuarioEntregaVenta | null;
   // Suma la fecha y el horario de entrega, nulos con retiro y en las ventas anteriores, y `tipoEnvio`, `telefonoEnvio`
   // y `notasEnvio`. El teléfono y las notas no viajan en el historial (datos personales)
 } & FechaHorarioEntrega &

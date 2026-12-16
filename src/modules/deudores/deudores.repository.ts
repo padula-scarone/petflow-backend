@@ -1,4 +1,5 @@
 import { Prisma } from "../../generated/prisma/client.js";
+import { LIMITES_TRANSACCION_LECTURA } from "../../shared/limites-transaccion.js";
 import { prisma } from "../../shared/prisma.js";
 import type {
   DatosDeudor,
@@ -168,7 +169,7 @@ export async function buscarPaginaDeudores(
         SELECT count(*)::int AS total FROM public.deudores ${condicion}
       `),
     ],
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_LECTURA },
   );
 
   return {

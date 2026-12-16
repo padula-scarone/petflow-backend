@@ -749,6 +749,7 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
     telefonoEnvio: venta.telefonoEnvio,
     notasEnvio: venta.notasEnvio,
     fechaHoraEntregado: venta.fechaHoraEntregado === null ? null : venta.fechaHoraEntregado.toISOString(),
+    usuarioEntregado: venta.usuarioEntregado,
     // Solo lectura: las ventas anteriores al vínculo con deudores conservan este texto y su `deudor` es nulo
     clienteReferencia: venta.clienteReferencia,
     deudor: venta.deudor,

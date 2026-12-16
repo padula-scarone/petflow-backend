@@ -3,6 +3,7 @@ import { convertirFechaHorarioEntrega, type FechaHorarioEntrega } from "../../sh
 import { aDecimal, Decimal } from "../../shared/decimal.js";
 import { fechaCalendarioATexto, textoAFechaCalendario } from "../../shared/fecha-calendario.js";
 import { textoAHoraDelDia } from "../../shared/hora-del-dia.js";
+import { LIMITES_TRANSACCION_LECTURA } from "../../shared/limites-transaccion.js";
 import { formatearNumeroVenta } from "../../shared/numeracion-comprobantes.js";
 import { convertirRenglonCobroLeido, SELECCION_RENGLON_COBRO } from "../../shared/pagos-fiado.js";
 import { prisma } from "../../shared/prisma.js";
@@ -66,13 +67,6 @@ const SELECCION_DEUDOR_COMPLETO = {
   telefono: true,
   dni: true,
 } satisfies Prisma.DeudorSelect;
-
-/**
- * Tiempo maximo de la transaccion del historial. Hace varios viajes a la base y, desde un entorno lejano a Supabase,
- * supera los 5 s predeterminados de Prisma (respondia 500). Es de solo lectura y no bloquea filas: lo unico que cuesta
- * es retener la conexion mas tiempo.
- */
-const TIEMPO_MAXIMO_TRANSACCION_HISTORIAL_MS = 15_000;
 
 /**
  * Limites de la transaccion del alta: tiempo maximo (`timeout`) y espera de una conexion libre (`maxWait`). Hace varios viajes
@@ -469,7 +463,7 @@ export async function liquidarFiadoAtomico(
       fechaHoraPago,
       pagos: calculo.pagos,
     };
-  });
+  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_BLOQUEO_VENTA_MS, maxWait: ESPERA_MAXIMA_CONEXION_BLOQUEO_VENTA_MS });
 }
 
 // --- ANULACIÓN DE VENTA ---
@@ -1117,7 +1111,7 @@ export async function buscarHistorialVentas(
         renglones,
       };
     },
-    { isolationLevel: "RepeatableRead", timeout: TIEMPO_MAXIMO_TRANSACCION_HISTORIAL_MS },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_LECTURA },
   );
 }
 
@@ -1156,6 +1150,8 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
       telefonoEnvio: true,
       notasEnvio: true,
       fechaHoraEntregado: true,
+      // Quien marco la entrega: solo el detalle lo pide, nulo si no esta marcada
+      usuarioEntregado: { select: { idUsuario: true, nombre: true } },
       // Obsoleto, pero las ventas anteriores al vínculo con deudores lo conservan
       clienteReferencia: true,
       // En el mismo select de la venta (sin consulta aparte); nulo en contado y en ventas anteriores al vínculo
@@ -1201,7 +1197,7 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
 
   const [venta, devueltoPorProducto] = await prisma.$transaction(
     [consultaVenta, consultarCantidadYaDevueltaPorProducto(prisma, idVenta)],
-    { isolationLevel: "RepeatableRead" },
+    { isolationLevel: "RepeatableRead", ...LIMITES_TRANSACCION_LECTURA },
   );
 
   // 404 antes de armar nada: sin venta no hay ítems a los que asignarles lo ya devuelto
@@ -1231,6 +1227,7 @@ export async function buscarVentaPorId(idVenta: number): Promise<VentaDetallada 
     telefonoEnvio: venta.telefonoEnvio,
     notasEnvio: venta.notasEnvio,
     fechaHoraEntregado: venta.fechaHoraEntregado,
+    usuarioEntregado: venta.usuarioEntregado,
     clienteReferencia: venta.clienteReferencia,
     deudor: venta.deudor,
     fechaEstimadaPago: fechaCalendarioATexto(venta.fechaEstimadaPago),
