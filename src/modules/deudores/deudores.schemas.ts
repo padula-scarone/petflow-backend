@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { telefonoSchema } from "../../shared/telefono.js";
 import {
   CANTIDAD_POR_PAGINA_MAXIMA,
   CANTIDAD_POR_PAGINA_PREDETERMINADA,
@@ -21,18 +22,6 @@ export const BUSQUEDA_LONGITUD_MAXIMA = 100;
 // --- DATOS DEL DEUDOR ---
 // Los mensajes son textos fijos que nunca repiten el valor recibido: el DNI y el teléfono
 // no deben viajar fuera del cuerpo estructurado (RNF-VENTAS-03).
-
-/**
- * Teléfono con código de país. Se acepta con espacios, guiones y un `+` solo al inicio; se guarda solo con dígitos.
- * Se valida en dos pasos: primero los caracteres permitidos, después de normalizar, la cantidad de dígitos (11 a 15).
- * No se exige que empiece con 54. La salida del esquema ya es el valor normalizado.
- */
-const telefonoSchema = z
-  .string({ error: "El teléfono es obligatorio y debe ser texto" })
-  .trim()
-  .regex(/^\+?[\d\s-]+$/, "El teléfono solo admite dígitos, espacios, guiones y un + al inicio")
-  .transform((telefono) => telefono.replace(/[\s+-]/g, ""))
-  .pipe(z.string().regex(/^\d{11,15}$/, "El teléfono debe tener entre 11 y 15 dígitos"));
 
 /**
  * Contrato de entrada del body de `POST /api/deudores` y de `PUT /api/deudores/:idDeudor`.
