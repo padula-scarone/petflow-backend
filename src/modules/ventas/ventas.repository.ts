@@ -68,6 +68,14 @@ const SELECCION_DEUDOR_COMPLETO = {
  */
 const TIEMPO_MAXIMO_TRANSACCION_HISTORIAL_MS = 15_000;
 
+/**
+ * Limites de la transaccion del alta: tiempo maximo (`timeout`) y espera de una conexion libre (`maxWait`). Hace varios viajes
+ * a la base y con los predeterminados de Prisma (5 s y 2 s) queda cerca de responder 500 (`P2028`). Son propios del alta:
+ * no bloquea una venta, asi que no comparte las constantes de las transacciones que si.
+ */
+const TIEMPO_MAXIMO_TRANSACCION_ALTA_VENTA_MS = 15_000;
+const ESPERA_MAXIMA_TRANSACCION_ALTA_VENTA_MS = 10_000;
+
 /** Columnas del deudor en la grilla del historial: sin DNI ni teléfono (RNF-VENTAS-03). */
 const SELECCION_DEUDOR_RESUMIDO = {
   idDeudor: true,
@@ -301,7 +309,7 @@ export async function registrarVentaAtomica(
       destinatarioEnvio: venta.destinatarioEnvio,
       ...convertirFechaHorarioEntrega(venta),
     };
-  });
+  }, { timeout: TIEMPO_MAXIMO_TRANSACCION_ALTA_VENTA_MS, maxWait: ESPERA_MAXIMA_TRANSACCION_ALTA_VENTA_MS });
 }
 
 // --- COBRO DE FIADO ---
