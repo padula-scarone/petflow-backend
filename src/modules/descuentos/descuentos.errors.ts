@@ -4,7 +4,7 @@ import type { ErrorNegocio } from "../ventas/ventas.errors.js";
 // --- CÓDIGOS ---
 
 /** Valores posibles de `codigo` en los errores de descuentos. */
-export const CODIGOS_ERROR_DESCUENTO = ["DESCUENTO_DUPLICADO", "DESCUENTO_NO_ENCONTRADO"] as const;
+export const CODIGOS_ERROR_DESCUENTO = ["DESCUENTO_DUPLICADO", "DESCUENTO_NO_ENCONTRADO", "DESCUENTO_INACTIVO"] as const;
 
 /** Código con el que el front distingue el caso sin leer el mensaje. */
 export type CodigoErrorDescuento = (typeof CODIGOS_ERROR_DESCUENTO)[number];
@@ -33,4 +33,13 @@ export function crearErrorDescuentoDuplicado(nombre: string): ErrorNegocioDescue
  */
 export function crearErrorDescuentoNoEncontrado(idDescuento: number): ErrorNegocioDescuento {
   return { ...crearErrorNegocio(`El descuento ${idDescuento} no existe`, 404), codigo: "DESCUENTO_NO_ENCONTRADO" };
+}
+
+/**
+ * Crea el 400 de querer aplicar en una venta un descuento dado de baja.
+ * @param idDescuento Descuento pedido.
+ * @returns El error listo para lanzar. No lanza.
+ */
+export function crearErrorDescuentoInactivo(idDescuento: number): ErrorNegocioDescuento {
+  return { ...crearErrorNegocio(`El descuento ${idDescuento} está inactivo`, 400), codigo: "DESCUENTO_INACTIVO" };
 }

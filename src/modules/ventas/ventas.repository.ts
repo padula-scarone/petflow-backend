@@ -30,6 +30,7 @@ import type {
   CobroFiadoCalculado,
   DecisionAnulacion,
   DecisionReversionVenta,
+  DescuentoVigente,
   CobroFiadoPersistido,
   EstadoVenta,
   FiltroHistorialVentas,
@@ -105,11 +106,12 @@ export type VentaPersistida = {
   // Suma la fecha y el horario de entrega releídos de la base
 } & FechaHorarioEntrega;
 
-/** Función de cálculo que inyecta el service; recibe lo leído de la BD (incluido el deudor, si lo hay) y devuelve los totales. */
+/** Función de cálculo que inyecta el service; recibe lo leído de la BD (incluidos deudor y descuento, si los hay) y devuelve los totales. */
 type CalcularVenta = (
   productos: ProductoVigente[],
   medios: MedioPagoVigente[],
   deudor: Deudor | null,
+  descuento: DescuentoVigente | null,
 ) => TotalesVentaCalculados;
 
 /** Función de cálculo del cobro que inyecta el service; recibe la venta (o `null`) y los medios leídos. */
@@ -134,6 +136,7 @@ type EvaluarReversion = (decision: DecisionAnulacion, lectura: LecturaReversionV
  * @param calcular Cálculo de negocio, ejecutado dentro de la transacción con datos recién leídos.
  * @returns Los datos de la venta persistida.
  * @throws {ErrorNegocio} Usuario inexistente o inactivo (404/400), deudor inexistente (404, lo lanza el cálculo),
+ * descuento del catálogo inexistente (404), inactivo o no aplicable (400, también del cálculo),
  * no hay caja abierta (409) o otra venta consumió el stock antes de descontarlo (409). Se lanza como objeto puro, no como Error.
  */
 export async function registrarVentaAtomica(
@@ -164,6 +167,14 @@ export async function registrarVentaAtomica(
             where: { idDeudor: input.idDeudor },
             select: SELECCION_DEUDOR_COMPLETO,
           });
+    // El descuento del catálogo se lee dentro de la transacción y antes de descontar stock; el cálculo decide si se puede aplicar
+    const descuento =
+      input.idDescuento === undefined
+        ? null
+        : await tx.descuento.findUnique({
+            where: { idDescuento: input.idDescuento },
+            select: { idDescuento: true, nombre: true, porcentaje: true, estado: true },
+          });
     const productos = await tx.producto.findMany({
       where: { idProducto: { in: input.items.map((item) => item.idProducto) } },
     });
@@ -190,6 +201,14 @@ export async function registrarVentaAtomica(
         ajusteBp: aBasisPoints(medio.porcentajeRecargo) - aBasisPoints(medio.porcentajeDescuento),
       })),
       deudor,
+      descuento === null
+        ? null
+        : {
+            idDescuento: descuento.idDescuento,
+            nombre: descuento.nombre,
+            porcentaje: aDecimal(descuento.porcentaje),
+            activo: descuento.estado === "ACTIVO",
+          },
     );
 
     // --- CAJA ---
@@ -246,8 +265,9 @@ export async function registrarVentaAtomica(
         fechaEstimadaPago: textoAFechaCalendario(input.fechaEstimadaPago),
         subtotalBruto: centavosAString(calculo.subtotalBrutoCentavos),
         descuentoManual: centavosAString(calculo.descuentoManualCentavos),
-        // El esquema Zod garantiza que existe si y solo si hay descuento
-        motivoDescuento: input.motivoDescuento ?? null,
+        // Con descuento manual es el motivo del body; con uno del catálogo, su nombre vigente. Nulo sin descuento
+        motivoDescuento: calculo.motivoDescuento,
+        idDescuento: calculo.idDescuento,
         montoTotal: centavosAString(calculo.montoTotalCentavos),
         fechaHoraPago: cobrada ? new Date() : null,
         idUsuario: input.idUsuario,
