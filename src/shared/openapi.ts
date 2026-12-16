@@ -767,7 +767,7 @@ const ventaConsultada = {
           type: "string",
           nullable: true,
           example: "Cliente frecuente",
-          description: "Nulo si la venta no tuvo descuento o es anterior a que se registrara el motivo",
+          description: "Con un descuento del catálogo es su nombre. Nulo si la venta no tuvo descuento o es anterior a que se registrara el motivo",
         },
         montoTotal: { type: "string", example: "1425.00" },
         items: {
@@ -4215,6 +4215,9 @@ export const openapiDocument = {
           "Toda venta, cobrada o fiado, devuelve su `numeroComprobante` (ticket de pago o ticket de deuda). " +
           "El vendedor es el usuario del token: un `idUsuario` en el body se ignora sin error. " +
           "`motivoDescuento` (1 a 200 caracteres) es obligatorio si `descuentoManual` es mayor que 0 y no se admite sin descuento; aplica a venta inmediata y a fiado. " +
+          "`idDescuento` (opcional) aplica un descuento del catálogo: excluye `descuentoManual` mayor que 0 y `motivoDescuento`. " +
+          "El importe es subtotal bruto × porcentaje / 100 redondeado a centavos (la mitad hacia arriba); se guarda como `descuentoManual` y el nombre del descuento como `motivoDescuento`. " +
+          "El recargo o descuento del medio de pago se aplica sobre lo que queda, y las porciones base de `pagos` deben sumar exactamente eso. " +
           "`pagos[].montoRecibido` es opcional y solo se admite en un medio EFECTIVO, mayor o igual al monto final de esa línea; " +
           "el servidor calcula el vuelto (solo registro: la caja suma siempre el monto final). Sin `montoRecibido`, recibido y vuelto quedan nulos. " +
           `El monto recibido admite hasta ${MONTO_RECIBIDO_MAXIMO} y 2 decimales. La respuesta incluye \`pagos\` con recibido y vuelto (vacío en un fiado).`,
@@ -4240,16 +4243,28 @@ export const openapiDocument = {
               "envío sin `destinatarioEnvio`, retiro con `destinatarioEnvio` o destinatario vacío o de más de 100 caracteres, " +
               "envío sin `fechaEntrega`, `fechaEntrega` mal formada, inexistente o anterior a hoy, hora que no sea `HH:MM`, " +
               "`horaEntregaDesde` posterior a `horaEntregaHasta`, retiro con fecha u horario de entrega, " +
-              "`montoRecibido` menor al monto final o en un medio que no es efectivo)",
+              "`montoRecibido` menor al monto final o en un medio que no es efectivo, " +
+              "`idDescuento` junto con descuento manual o motivo, descuento del catálogo inactivo (`codigo` `DESCUENTO_INACTIVO`) " +
+              "o con un importe mayor o igual al subtotal o mayor al máximo admitido)",
             content: {
-              "application/json": { schema: { oneOf: [errorValidacion, errorNegocio] } },
+              "application/json": {
+                schema: {
+                  oneOf: [errorValidacion, errorNegocio, crearEsquemaErrorConCodigo("DESCUENTO_INACTIVO", "El descuento 3 está inactivo")],
+                },
+              },
             },
           },
           "404": {
             description:
-              "Usuario, deudor (`codigo` `DEUDOR_NO_ENCONTRADO`), producto o medio de pago inexistente. " +
-              "Solo el del deudor trae `codigo`",
-            content: { "application/json": { schema: { oneOf: [errorNegocio, deudorInexistente] } } },
+              "Usuario, deudor (`codigo` `DEUDOR_NO_ENCONTRADO`), descuento (`codigo` `DESCUENTO_NO_ENCONTRADO`), producto o medio " +
+              "de pago inexistente. Solo el del deudor y el del descuento traen `codigo`",
+            content: {
+              "application/json": {
+                schema: {
+                  oneOf: [errorNegocio, deudorInexistente, crearEsquemaErrorConCodigo("DESCUENTO_NO_ENCONTRADO", "El descuento 99 no existe")],
+                },
+              },
+            },
           },
           "409": {
             description: "No hay una caja abierta",
