@@ -818,6 +818,28 @@ Sin cambios de base de datos, de `schema.prisma` ni de entradas. Las tres funcio
 - **Sin probar:** Swagger, los roles GESTOR_COMERCIAL y GERENTE, ni Render.
 - **SSOT adeudado:** el SSOT no describe este dato; se actualiza desde `petflow-workspace`, con autorización de Nahuel.
 
+# Ventas: catálogo de descuentos (#93)
+Módulo `src/modules/descuentos/` (capas CSD): administra los descuentos que más adelante podrá aplicar una venta. **Este issue no los aplica:** Ventas no escribe ni usa `ventas.id_descuento`, que queda nulo. Los tres endpoints son para VENDEDOR, GESTOR_COMERCIAL y GERENTE (401 sin sesión). No hay `DELETE`.
+
+| Método y ruta | Éxito | Errores |
+|---|---|---|
+| `POST /api/descuentos` | 201 `{ exito, mensaje: "Descuento registrado", descuento }` | 400, 409 |
+| `GET /api/descuentos` | 200 `{ exito, descuentos }` | 400 |
+| `PATCH /api/descuentos/:idDescuento` | 200 `{ exito, mensaje: "Descuento actualizado", descuento }` | 400, 404, 409 |
+
+- **Descuento:** `{ idDescuento, nombre, porcentaje, estado }`, con `porcentaje` como texto con 2 decimales.
+- **Alta:** `nombre` (normalizado a NFC y recortado, de 1 a 60, sin carácter nulo) y `porcentaje` (número mayor que 0, menor que 100, hasta 2 decimales). Nace `ACTIVO`; un `estado` en el body se descarta.
+- **Listado:** query opcional `estado` (`ACTIVO` por defecto, `INACTIVO` o `TODOS`; vacío es 400). Sin paginar, por nombre e id.
+- **Edición, baja y reactivación** (un solo `PATCH`): `nombre`, `porcentaje` y `estado` (`ACTIVO` | `INACTIVO`), todos opcionales y con al menos uno (si no, 400 con `campo` vacío; las claves desconocidas no cuentan). `null` es 400. La baja es `INACTIVO` y la reactivación `ACTIVO`; pedir el estado que ya tiene responde 200. Editar un descuento no toca ninguna venta. **Se aparta a propósito de proveedores** (`PUT` más `POST .../desactivacion` y `.../reactivacion` con 409): es el contrato del issue y es el primer `PATCH` del proyecto.
+- **Errores:** 400 de Zod con `errores[{campo, mensaje}]` y sin `codigo`; `idDescuento` no entero o fuera de 1 a 2147483647 es 400; 404 `DESCUENTO_NO_ENCONTRADO`; 409 `DESCUENTO_DUPLICADO`. Orden de evaluación del `PATCH`: id, body, 404 y 409.
+- **Duplicados:** nombre único sin distinguir mayúsculas, contando los inactivos; al editar, el propio registro no cuenta. Igual que en marcas: comprobación previa con SQL `lower(nombre) = lower(valor)` y, ante un `P2002` de pedidos simultáneos, se repite la búsqueda.
+- **Decimales del porcentaje:** el esquema compara contra `toFixed(2)`, sin margen. No usa `conDecimalesMaximos` de ventas, que deja pasar `99.999999999` (se guardaría 100.00 y el `CHECK` respondería 500).
+- **Base (aplicada a mano en Supabase; Prisma solo la mapea):** tabla `descuentos` (`id_descuento` identity, `nombre varchar(60)`, `porcentaje numeric(5,2)` con `CHECK` mayor que 0 y menor que 100, `estado estado_registro` por defecto `ACTIVO`, índice único `descuentos_nombre_lower_key` sobre `lower(nombre)`, RLS activo) y `ventas.id_descuento integer NULL` (FK `ventas_id_descuento_fkey`, `ON UPDATE CASCADE ON DELETE RESTRICT`, índice `ventas_id_descuento_idx`). El SQL va antes que el código que las usa.
+- **Efecto en Ventas:** el `update` que asigna el `numeroComprobante` (`registrarVentaAtomica`) no tiene `select`, así que Prisma ahora devuelve también `id_descuento`; se descarta y no llega a ninguna respuesta. No se tocó el módulo.
+- **Deuda técnica:** el módulo importa de inventario (`textoLibre`, `construirRespuestaValidacion`, `responderErrorNegocio`) y de ventas (`enteroDesdeTexto`, `crearErrorNegocio`): deberían vivir en `shared`; `esErrorUnicidadPrisma` queda copiado otra vez; no hay tests automáticos.
+- **Verificación (sin base ni servidor):** `npm run build`; casos de los esquemas Zod sobre el código compilado (incluidos `99.999999999` y `0.000000001`, que dan 400, y los 9999 porcentajes de 0.01 a 99.99, que se aceptan) y carga del OpenAPI. **Sin probar contra la base ni por HTTP:** las consultas, los duplicados simultáneos, los roles y Swagger.
+- **SSOT adeudado:** el SSOT no describe el catálogo de descuentos ni sus roles; se actualiza desde `petflow-workspace`, con autorización de Nahuel.
+
 # Criterio sobre el SSOT
 - La fuente de verdad es `../petflow-workspace/SSOT.md`, pero no es una biblia: puede faltar algo o estar desactualizado. Se respeta salvo que Nahuel indique lo contrario.
 - Ante un hueco o una contradicción, no lo resuelvas en silencio: avisalo. Si es imprescindible para el front o el back y Nahuel lo autoriza, se actualiza primero el SSOT y después se desarrolla. Lo que no sea imprescindible no se desarrolla.
