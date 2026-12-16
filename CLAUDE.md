@@ -893,7 +893,7 @@ Tres cambios independientes, sin cambios de base de datos, de `schema.prisma`, d
   - **Consecuencias:** con más pedidos a la vez que conexiones (10) los que sobran esperan hasta 10 s en lugar de fallar a los 2 s. Donde un `P2028` no se traducía sigue dando 500. El peor caso ronda los 25 s, por debajo de los 30 s a los que el front corta la petición.
 - **Quién marcó la entrega:** `GET /api/ventas/:idVenta` suma `venta.usuarioEntregado` (`{ idUsuario, nombre }`, el mismo formato que `vendedor`; `null` con retiro y mientras el envío está pendiente). Anular la venta no lo borra. Solo el detalle: no va en el historial, en el 201 del alta ni en la respuesta del `PATCH` de la entrega. Las columnas y la relación ya existían (#97).
 - **Verificación (sin base ni servidor):** `npm run build` y scripts temporales con `tsx` fuera del repo, con `DATABASE_URL` apuntando a un puerto sin servicio: 41 comprobaciones, todas pasan; 29 fallaban antes del cambio y las demás son controles de regresión. La URL mal codificada, con los manejadores reales en una app mínima; las opciones de las 21 transacciones, con `$transaction` reemplazado; una lectura en forma de arreglo con Prisma real sobre un driver `pg` falso y lento; y el detalle con service y repository reales.
-- **Sin probar:** contra la base y por HTTP, el arranque de `server.ts` (el `.env` local no tiene `JWT_SECRETO`), Swagger ni Render.
+- **Sin probar:** contra la base y por HTTP, el arranque de `server.ts`, Swagger ni Render.
 - **SSOT adeudado:** el SSOT no describe el seguimiento de envíos ni quién marcó la entrega; se actualiza desde `petflow-workspace`, con autorización de Nahuel.
 
 # Criterio sobre el SSOT
