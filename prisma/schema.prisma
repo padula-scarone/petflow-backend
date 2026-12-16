@@ -267,6 +267,9 @@ model Venta {
   fechaHoraAnulacion DateTime?       @map("fecha_hora_anulacion") @db.Timestamptz(6)
   idUsuarioAnulacion Int?            @map("id_usuario_anulacion")
   motivoAnulacion    String?         @map("motivo_anulacion") @db.VarChar(200)
+  // Descuento del catalogo aplicado a la venta. La columna ya existe en la base, pero el modulo de ventas todavia no la
+  // escribe ni la usa: queda nula
+  idDescuento        Int?            @map("id_descuento")
 
   usuario  Usuario      @relation(fields: [idUsuario], references: [idUsuario])
   // Quien anuló (puede ser distinto del vendedor); relación con nombre propio porque Venta ya apunta a Usuario por `usuario`
@@ -274,6 +277,8 @@ model Venta {
   caja     SesionCaja?  @relation(fields: [idCaja], references: [idCaja])
   // Replica la FK ya aplicada a mano en la base (ON DELETE RESTRICT, ON UPDATE CASCADE): un deudor con ventas no se puede borrar
   deudor   Deudor?      @relation(fields: [idDeudor], references: [idDeudor], onDelete: Restrict, onUpdate: Cascade, map: "ventas_id_deudor_fkey")
+  // Replica la FK ya aplicada a mano en la base (ON DELETE RESTRICT, ON UPDATE CASCADE)
+  descuento Descuento?  @relation(fields: [idDescuento], references: [idDescuento], onDelete: Restrict, onUpdate: Cascade, map: "ventas_id_descuento_fkey")
   pagos    PagoVenta[]
   detalles DetalleVenta[]
   cambiosOriginados CambioMercaderia[]
@@ -285,7 +290,22 @@ model Venta {
   @@index([idCaja])
   @@index([clienteReferencia])
   @@index([idDeudor], map: "ventas_id_deudor_idx")
+  @@index([idDescuento], map: "ventas_id_descuento_idx")
   @@map("ventas")
+}
+
+// Catalogo de descuentos. Sin DELETE: la baja es el estado INACTIVO
+model Descuento {
+  idDescuento Int            @id @default(autoincrement()) @map("id_descuento")
+  // Unico sin distinguir mayusculas (descuentos_nombre_lower_key, sobre lower(nombre): Prisma no lo modela)
+  nombre      String         @db.VarChar(60)
+  // La base exige (CHECK) que sea mayor que 0 y menor que 100: Prisma no lo modela
+  porcentaje  Decimal        @db.Decimal(5, 2)
+  estado      EstadoRegistro @default(ACTIVO)
+
+  ventas Venta[]
+
+  @@map("descuentos")
 }
 
 // Vacía mientras la venta está en PENDIENTE_PAGO
