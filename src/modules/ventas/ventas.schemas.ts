@@ -442,6 +442,13 @@ export const TEXTO_CLIENTE_LONGITUD_MAXIMA = 100;
 /** Largo máximo de `numeroComprobante`: coincide con la columna `numero_comprobante` (VARCHAR(30)). */
 export const NUMERO_COMPROBANTE_LONGITUD_MAXIMA = 30;
 
+/** Mensaje de `incluirDatosEnvio` con un valor distinto de `true` (o repetido). Fijo: no repite lo recibido. */
+const MENSAJE_INCLUIR_DATOS_ENVIO_VALOR = "incluirDatosEnvio solo admite el valor true";
+
+/** Mensaje de `incluirDatosEnvio` sin envío acotado: el historial general nunca arrastra datos personales (RNF-VENTAS-03). */
+const MENSAJE_INCLUIR_DATOS_ENVIO_ALCANCE =
+  "incluirDatosEnvio solo se admite junto con modalidadEntrega=ENVIO o con estadoEntrega";
+
 // --- CONSULTA DE HISTORIAL: AUXILIARES ---
 
 /**
@@ -506,6 +513,8 @@ export const medioPagoHistorialSchema = z
  * Las fechas son inclusivas en ambos extremos y se interpretan en hora de Argentina.
  * `textoCliente` (nombre del deudor) y `numeroComprobante` buscan dentro del texto (sin distinguir mayúsculas) y, si quedan vacíos
  * tras el recorte, equivalen a no filtrar (lo resuelve el service, igual que `busqueda` en productos).
+ * `incluirDatosEnvio` no es un filtro: pide los datos personales del envío y los productos de cada venta. Solo admite `true` y solo
+ * junto con `modalidadEntrega=ENVIO` o con `estadoEntrega` (400 en otro caso).
  */
 export const consultarHistorialSchema = z
   .object({
@@ -522,9 +531,28 @@ export const consultarHistorialSchema = z
     medioPago: medioPagoHistorialSchema.optional(),
     textoCliente: z.string().trim().max(TEXTO_CLIENTE_LONGITUD_MAXIMA).optional(),
     numeroComprobante: z.string().trim().max(NUMERO_COMPROBANTE_LONGITUD_MAXIMA).optional(),
+    // Solo el literal "true" (cualquier otro valor, incluido "false" y el vacío, es 400). Sale como `true` o ausente
+    incluirDatosEnvio: z
+      .literal("true", { error: MENSAJE_INCLUIR_DATOS_ENVIO_VALOR })
+      .transform(() => true as const)
+      .optional(),
   })
   // Con el formato AAAA-MM-DD la comparación de texto equivale a la cronológica
   .superRefine((consulta, contexto) => {
+    // Los datos personales del envío solo salen en una consulta ya acotada a envíos: con ENVIO o con estadoEntrega
+    // (que solo devuelve envíos). Con RETIRO, o sin ninguno de los dos, el historial podría arrastrar ventas sin envío
+    if (
+      consulta.incluirDatosEnvio === true &&
+      consulta.modalidadEntrega !== "ENVIO" &&
+      consulta.estadoEntrega === undefined
+    ) {
+      contexto.addIssue({
+        code: "custom",
+        path: ["incluirDatosEnvio"],
+        message: MENSAJE_INCLUIR_DATOS_ENVIO_ALCANCE,
+      });
+    }
+
     if (
       consulta.fechaDesde !== undefined &&
       consulta.fechaHasta !== undefined &&

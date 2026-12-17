@@ -373,7 +373,7 @@ const fechaEstimadaPago = {
 };
 
 /**
- * Dirección de envío de una venta en las respuestas del alta y del detalle. NO se devuelve en el historial (dato personal).
+ * Dirección de envío de una venta en las respuestas del alta y del detalle. En el historial solo sale con `incluirDatosEnvio=true` (dato personal).
  * Es el mismo texto en las dos respuestas; cada una ajusta el final de la descripción.
  */
 const direccionEnvio = {
@@ -383,11 +383,11 @@ const direccionEnvio = {
   example: "Av. Siempre Viva 742, Piso 3 B",
   description:
     "Dirección a la que se envía el pedido. Con `modalidadEntrega` ENVIO siempre tiene valor; nula con RETIRO y en las ventas anteriores a que se registrara. " +
-    "Dato personal: no se devuelve en el historial ni se repite en mensajes de error",
+    "Dato personal: en el historial solo sale con `incluirDatosEnvio=true` y no se repite en mensajes de error",
 };
 
 /**
- * Destinatario del envío de una venta en las respuestas del alta y del detalle. NO se devuelve en el historial (dato personal).
+ * Destinatario del envío de una venta en las respuestas del alta y del detalle. En el historial solo sale con `incluirDatosEnvio=true` (dato personal).
  * Mismo criterio que `direccionEnvio`; cada respuesta ajusta el final de la descripción.
  */
 const destinatarioEnvio = {
@@ -397,7 +397,7 @@ const destinatarioEnvio = {
   example: "María Gómez",
   description:
     "Nombre de quien recibe el pedido. Obligatorio al registrar con `modalidadEntrega` ENVIO; nulo con RETIRO y también puede serlo en las ventas anteriores a que se exigiera. " +
-    "Dato personal: no se devuelve en el historial ni se repite en mensajes de error",
+    "Dato personal: en el historial solo sale con `incluirDatosEnvio=true` y no se repite en mensajes de error",
 };
 
 /**
@@ -444,17 +444,17 @@ const tipoEnvio = {
   description: "Quién lleva el envío. Nulo si no se indicó, con RETIRO y en las ventas anteriores a que se registrara",
 };
 
-/** Teléfono de contacto del envío, en el alta y en el detalle. NO se devuelve en el historial (dato personal). */
+/** Teléfono de contacto del envío, en el alta y en el detalle. En el historial solo sale con `incluirDatosEnvio=true` (dato personal). */
 const telefonoEnvio = {
   type: "string",
   nullable: true,
   example: "5493515550097",
   description:
     "Teléfono de contacto del envío, solo dígitos. Nulo si no se indicó, con RETIRO y en las ventas anteriores. " +
-    "Dato personal: no se devuelve en el historial ni se repite en mensajes de error",
+    "Dato personal: en el historial solo sale con `incluirDatosEnvio=true` y no se repite en mensajes de error",
 };
 
-/** Indicaciones para la entrega, en el alta y en el detalle. NO se devuelven en el historial (dato personal). */
+/** Indicaciones para la entrega, en el alta y en el detalle. En el historial solo salen con `incluirDatosEnvio=true` (dato personal). */
 const notasEnvio = {
   type: "string",
   nullable: true,
@@ -462,7 +462,7 @@ const notasEnvio = {
   example: "Tocar timbre",
   description:
     "Indicaciones para la entrega. Nulas si no se indicaron, con RETIRO y en las ventas anteriores. " +
-    "Dato personal: no se devuelven en el historial ni se repiten en mensajes de error",
+    "Dato personal: en el historial solo salen con `incluirDatosEnvio=true` y no se repiten en mensajes de error",
 };
 
 /** Marca de entrega, en el detalle, el historial y la respuesta de la marca. */
@@ -683,6 +683,27 @@ const historialConsultado = {
             type: "integer",
             example: 5,
             description: "Total de renglones de la venta (no suma cantidades). Puede ser mayor que el largo de `productos`",
+          },
+          // Solo con `incluirDatosEnvio=true`: no están en `required` porque sin el parámetro las claves no existen
+          direccionEnvio,
+          destinatarioEnvio,
+          telefonoEnvio,
+          notasEnvio,
+          items: {
+            type: "array",
+            description:
+              "Solo con `incluirDatosEnvio=true`. TODOS los renglones de la venta (no recortados como `productos`), en orden de carga y con los " +
+              "mismos nombres y formato que los ítems de `GET /api/ventas/{idVenta}`. Muestra lo vendido: las devoluciones no lo modifican",
+            items: {
+              type: "object",
+              properties: {
+                idProducto: { type: "integer", example: 38 },
+                nombreProducto: { type: "string", example: "Alimento perro 15 kg", description: "Nombre vigente del producto" },
+                formatoVenta: { type: "string", enum: ["UNIDAD", "GRANEL"] },
+                cantidad: { type: "string", example: "1.000", description: "Texto con 3 decimales" },
+              },
+              required: ["idProducto", "nombreProducto", "formatoVenta", "cantidad"],
+            },
           },
         },
         required: [
@@ -2376,6 +2397,11 @@ const descripcionesParametrosHistorial: Record<string, string> = {
   numeroComprobante:
     `Texto contenido en el número de comprobante (máximo ${NUMERO_COMPROBANTE_LONGITUD_MAXIMA} caracteres), sin distinguir mayúsculas. ` +
     "Coincidencia parcial, no exacta. Vacío equivale a no filtrar. Los caracteres `%` y `_` actúan como comodines.",
+  incluirDatosEnvio:
+    "Solo admite el valor `true` (cualquier otro, incluido `false`, vacío o repetido, es 400). Suma a cada venta `direccionEnvio`, `destinatarioEnvio`, " +
+    "`telefonoEnvio` y `notasEnvio` (nulos si no se cargaron) e `items` (todos los productos, como en el detalle). Solo se admite junto con " +
+    "`modalidadEntrega=ENVIO` o con `estadoEntrega` (400 en otro caso), para que el historial general nunca arrastre datos personales. " +
+    "Los productos se leen en una sola consulta para toda la página. Sin el parámetro la respuesta no cambia.",
 };
 
 // Los parámetros se derivan del esquema Zod real (io "input" = lo que envía el cliente), así no se desactualizan
@@ -4340,7 +4366,7 @@ export const openapiDocument = {
           "con `estadoEntrega=PENDIENTE`, `fechaEntrega` y `horaEntregaDesde` ascendentes (nulos al final) con desempate por id. " +
           "Los filtros son opcionales y se combinan con AND (fechas, producto, estado, origen, modalidad y estado de entrega, medio de pago, nombre del deudor y comprobante). " +
           "Cada venta trae `tipoEnvio`, `fechaEntrega`, `horaEntregaDesde`, `horaEntregaHasta` y `fechaHoraEntregado`, nulos con retiro; " +
-          "la dirección, el destinatario, el teléfono y las notas del envío no se devuelven aquí. " +
+          "la dirección, el destinatario, el teléfono y las notas del envío no se devuelven aquí salvo con `incluirDatosEnvio=true` (ver ese parámetro). " +
           "Una página fuera de rango devuelve 200 con lista vacía. " +
           "Cada venta trae `fechaHoraLimiteModificacion`, `cantidadCambiosActivos` y `deudor` (id y nombre; nulo si es de contado o anterior al vínculo con deudores), y la raíz `fechaHoraServidor`. " +
           "`clienteReferencia` es obsoleto y solo lectura: las ventas anteriores lo conservan. " +
@@ -4358,7 +4384,7 @@ export const openapiDocument = {
           "400": {
             description:
               "Parámetros de consulta inválidos (formato, rango, fecha inexistente, rango de fechas invertido, `origen` fuera de MOSTRADOR/DIGITAL, `modalidadEntrega` fuera de RETIRO/ENVIO, " +
-              "`estadoEntrega` fuera de PENDIENTE/ENTREGADO, " +
+              "`estadoEntrega` fuera de PENDIENTE/ENTREGADO, `incluirDatosEnvio` distinto de `true` o sin `modalidadEntrega=ENVIO` ni `estadoEntrega`, " +
               "`medioPago` que no es un id positivo ni `MIXTO` en mayúsculas, o `textoCliente` (nombre del deudor) / `numeroComprobante` más largos que su máximo)",
             content: { "application/json": { schema: errorValidacionConsulta } },
           },
@@ -4378,12 +4404,12 @@ export const openapiDocument = {
           "se guarda sin hora y la respuesta la devuelve tal como quedó guardada (`null` si no hay). " +
           "`clienteReferencia` ya no forma parte del contrato: si llega se descarta sin error y no se guarda. " +
           "`direccionEnvio` (1 a 200 caracteres) es obligatoria con `modalidadEntrega` ENVIO y no se admite con RETIRO; la respuesta la devuelve tal como quedó guardada (`null` con retiro) " +
-          "y `GET /api/ventas/{idVenta}` también. No va en el historial y no se repite en los mensajes de error (dato personal). " +
+          "y `GET /api/ventas/{idVenta}` también. En el historial solo va con `incluirDatosEnvio=true` y no se repite en los mensajes de error (dato personal). " +
           "`destinatarioEnvio` (1 a 100 caracteres, quien recibe el pedido) es obligatorio con ENVIO y no se admite con RETIRO; se devuelve igual que la dirección (`null` con retiro) y con el mismo trato. " +
           "`fechaEntrega` (`AAAA-MM-DD`) es obligatoria con ENVIO y no puede ser anterior a hoy en hora de Argentina; `horaEntregaDesde` y `horaEntregaHasta` (`HH:MM`) son opcionales " +
           "y `desde` no puede ser posterior a `hasta`. Con RETIRO no se admite ninguno de los tres. La respuesta los devuelve tal como quedaron guardados (`null` si no hay). " +
           "`tipoEnvio` (PROPIO o UBER), `telefonoEnvio` (mismo formato que el de un deudor) y `notasEnvio` (1 a 200 caracteres) son opcionales con ENVIO y no se admiten con RETIRO; " +
-          "omitidos equivalen a nulos y la respuesta los devuelve tal como quedaron guardados. El teléfono y las notas son datos personales: no van en el historial ni se repiten en los mensajes de error. " +
+          "omitidos equivalen a nulos y la respuesta los devuelve tal como quedaron guardados. El teléfono y las notas son datos personales: en el historial solo van con `incluirDatosEnvio=true` y no se repiten en los mensajes de error. " +
           "Descuenta stock y congela precio y costo de cada ítem. Los cobros se asocian a la última caja abierta. " +
           "Toda venta, cobrada o fiado, devuelve su `numeroComprobante` (ticket de pago o ticket de deuda). " +
           "El vendedor es el usuario del token: un `idUsuario` en el body se ignora sin error. " +
@@ -4460,10 +4486,10 @@ export const openapiDocument = {
           "Devuelve `motivoDescuento` (nivel venta) y, en cada pago, `montoRecibido` y `vuelto`; son nulos en ventas anteriores o cuando no aplican. " +
           "Devuelve `deudor` con sus cuatro datos, nulo en una venta de contado y en las anteriores al vínculo con deudores " +
           "(que conservan `clienteReferencia`, obsoleto y solo lectura). " +
-          "Devuelve `direccionEnvio`, nula con retiro y en las ventas anteriores a que se registrara (el historial no la trae). " +
-          "Devuelve `destinatarioEnvio`, nulo con retiro y, a veces, en las ventas anteriores a que se exigiera (el historial tampoco lo trae). " +
+          "Devuelve `direccionEnvio`, nula con retiro y en las ventas anteriores a que se registrara (el historial solo la trae con `incluirDatosEnvio=true`). " +
+          "Devuelve `destinatarioEnvio`, nulo con retiro y, a veces, en las ventas anteriores a que se exigiera (el historial solo lo trae con `incluirDatosEnvio=true`). " +
           "Devuelve `fechaEntrega`, `horaEntregaDesde` y `horaEntregaHasta`, nulos con retiro y en las ventas anteriores; las horas también si no se indicaron (el historial también los trae). " +
-          "Devuelve `tipoEnvio` y `fechaHoraEntregado` (también en el historial), y `telefonoEnvio` y `notasEnvio` (el historial no los trae): los cuatro nulos con retiro o si no hay dato. " +
+          "Devuelve `tipoEnvio` y `fechaHoraEntregado` (también en el historial), y `telefonoEnvio` y `notasEnvio` (el historial solo los trae con `incluirDatosEnvio=true`): los cuatro nulos con retiro o si no hay dato. " +
           "Devuelve `anulacion` (fecha, motivo y usuario que anuló), nula si la venta no está ANULADA o se anuló antes de que se registrara la auditoría. " +
           "Devuelve `esFiado`, `montoPagado` y `montoFaltante` (mismo criterio que el historial) y `pagosFiado`: los cobros del fiado, activos y anulados, " +
           "con su recibo, sus medios y su auditoría de anulación (vacío si no es un fiado; una línea sintética sin recibo si se liquidó con Liquidar Fiado). " +

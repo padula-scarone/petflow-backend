@@ -940,6 +940,17 @@ async function buscarRenglonesDeVentas(
 // --- CONSULTA DE HISTORIAL ---
 
 /**
+ * Columnas personales del envío que el historial pide solo con `incluirDatosEnvio` (RNF-VENTAS-03). Sin el parámetro no se
+ * agregan al `select`: esos datos ni siquiera salen de la base.
+ */
+const SELECCION_DATOS_ENVIO_PERSONALES = {
+  direccionEnvio: true,
+  destinatarioEnvio: true,
+  telefonoEnvio: true,
+  notasEnvio: true,
+} satisfies Prisma.VentaSelect;
+
+/**
  * Traduce el filtro del historial a la condición de Prisma.
  * Cada filtro presente suma una condición y todas se combinan con AND (son claves del mismo objeto).
  * Se arma con propiedades condicionales porque el tsconfig no admite asignar `undefined` a una propiedad opcional.
@@ -1021,11 +1032,14 @@ function construirOrdenHistorial(filtro: FiltroHistorialVentas): Prisma.VentaOrd
  * @param filtro Filtros ya traducidos (fechas como instantes).
  * @param desplazamiento Cantidad de filas a saltar.
  * @param cantidadPorPagina Cantidad máxima de filas a devolver.
+ * @param incluirDatosEnvio Si es `true`, el mismo `select` de la lista suma dirección, destinatario, teléfono y notas (sin
+ * ninguna consulta más; los productos ya se leen para toda la página). Sin él, esas columnas no se piden.
  */
 export async function buscarHistorialVentas(
   filtro: FiltroHistorialVentas,
   desplazamiento: number,
   cantidadPorPagina: number,
+  incluirDatosEnvio: boolean,
 ): Promise<PaginaHistorialVentas> {
   // Transacción interactiva (y no el arreglo de consultas) porque hay lecturas que dependen de otras:
   // los ids mixtos arman el where y los ids de la página arman el conteo de cambios.
@@ -1067,6 +1081,8 @@ export async function buscarHistorialVentas(
           horaEntregaDesde: true,
           horaEntregaHasta: true,
           fechaHoraEntregado: true,
+          // Datos personales del envío: solo con `incluirDatosEnvio`, en este mismo select (sin consulta aparte)
+          ...(incluirDatosEnvio ? SELECCION_DATOS_ENVIO_PERSONALES : {}),
           // Si tiene `pagos_venta` la ventana de anulación corre desde el pago; si no, desde la venta
           _count: { select: { pagos: true } },
         },
@@ -1106,6 +1122,14 @@ export async function buscarHistorialVentas(
           tipoEnvio: aTipoEnvio(fila.tipoEnvio),
           ...convertirFechaHorarioEntrega(fila),
           fechaHoraEntregado: fila.fechaHoraEntregado,
+          datosEnvio: incluirDatosEnvio
+            ? {
+                direccionEnvio: fila.direccionEnvio ?? null,
+                destinatarioEnvio: fila.destinatarioEnvio ?? null,
+                telefonoEnvio: fila.telefonoEnvio ?? null,
+                notasEnvio: fila.notasEnvio ?? null,
+              }
+            : null,
         })),
         totalRegistros,
         renglones,

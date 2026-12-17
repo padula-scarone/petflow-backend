@@ -252,8 +252,24 @@ export type FilaHistorialVenta = {
   tipoEnvio: TipoEnvio | null;
   /** Instante en que se marcó como entregado; nulo mientras está pendiente. */
   fechaHoraEntregado: Date | null;
+  /**
+   * Dirección, destinatario, teléfono y notas del envío. Solo viene con `incluirDatosEnvio`; sin él es `null` y el
+   * repositorio ni siquiera pide esas columnas a la base.
+   */
+  datosEnvio: DatosEnvioPersonales | null;
   // Suma la fecha y el horario de entrega, ya convertidos a texto por el repositorio
 } & FechaHorarioEntrega;
+
+/**
+ * Datos personales de un envío (RNF-VENTAS-03): nulos con retiro, si no se cargaron y en las ventas anteriores.
+ * No se imprimen en logs ni se repiten en mensajes de error.
+ */
+export type DatosEnvioPersonales = {
+  direccionEnvio: string | null;
+  destinatarioEnvio: string | null;
+  telefonoEnvio: string | null;
+  notasEnvio: string | null;
+};
 
 /** Una página de filas más el total de registros que cumplen el filtro (sin paginar). */
 export type PaginaHistorialVentas = {
@@ -344,7 +360,18 @@ export type VentaHistorial = {
   fechaHoraEntregado: string | null;
   // Suma la fecha y el horario de entrega, nulos con retiro
 } & FechaHorarioEntrega &
-  ResumenProductosVenta;
+  ResumenProductosVenta &
+  Partial<DatosEnvioHistorial>;
+
+/**
+ * Lo que suma `incluirDatosEnvio` a cada venta del historial: los datos personales del envío y todos sus productos, con los
+ * mismos nombres y formato que `GET /api/ventas/:idVenta` (`cantidad` es texto con 3 decimales). Sin el parámetro las claves
+ * no existen (por eso `VentaHistorial` los toma como parciales).
+ */
+export type DatosEnvioHistorial = DatosEnvioPersonales & {
+  /** Todos los renglones de la venta, en orden de carga y sin recortar (a diferencia de `productos`). */
+  items: ProductoDeVentaHistorial[];
+};
 
 /** Metadatos de paginación de la respuesta. */
 export type PaginacionHistorial = {

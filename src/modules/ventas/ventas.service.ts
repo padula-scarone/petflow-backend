@@ -65,6 +65,7 @@ import type {
   PagoVentaConsultado,
   PagoVentaCalculado,
   PagoVentaDetallado,
+  ProductoDeVentaHistorial,
   ProductoVigente,
   RegistrarVentaInput,
   RegistrarVentaResponse,
@@ -447,8 +448,18 @@ export async function consultarHistorial(consulta: ConsultarHistorialInput): Pro
   const filtro = calcularFiltroHistorial(consulta);
   const desplazamiento = calcularDesplazamiento(consulta.pagina, consulta.cantidadPorPagina);
 
-  const paginaEncontrada = await buscarHistorialVentas(filtro, desplazamiento, consulta.cantidadPorPagina);
+  // `incluirDatosEnvio` es `true` o ausente (el esquema rechaza cualquier otro valor)
+  const incluirDatosEnvio = consulta.incluirDatosEnvio === true;
+
+  const paginaEncontrada = await buscarHistorialVentas(
+    filtro,
+    desplazamiento,
+    consulta.cantidadPorPagina,
+    incluirDatosEnvio,
+  );
   const resumenesPorVenta = resumirProductosPorVenta(paginaEncontrada.renglones, filtro.idProducto);
+  // Los items salen de los mismos renglones que ya se leyeron para `productos`: no suman ninguna consulta
+  const itemsPorVenta = incluirDatosEnvio ? agruparItemsPorVenta(paginaEncontrada.renglones) : null;
 
   return {
     exito: true,
@@ -456,7 +467,11 @@ export async function consultarHistorial(consulta: ConsultarHistorialInput): Pro
     fechaHoraServidor: new Date().toISOString(),
     ventas: paginaEncontrada.filas.map((fila) =>
       // El alta exige al menos un renglon; una venta sin ninguno solo podria venir de datos cargados por fuera
-      convertirFilaHistorial(fila, resumenesPorVenta.get(fila.idVenta) ?? { productos: [], cantidadProductos: 0 }),
+      convertirFilaHistorial(
+        fila,
+        resumenesPorVenta.get(fila.idVenta) ?? { productos: [], cantidadProductos: 0 },
+        itemsPorVenta === null ? null : (itemsPorVenta.get(fila.idVenta) ?? []),
+      ),
     ),
     paginacion: {
       pagina: consulta.pagina,
@@ -595,8 +610,14 @@ export function calcularMontosFiado(datos: {
 /**
  * Convierte una fila del repositorio al formato de la respuesta (fechas ISO y monto con 2 decimales)
  * y le suma el resumen de sus productos.
+ * @param items Todos los productos de la venta si se pidió `incluirDatosEnvio`; `null` si no (entonces la fila tampoco trae
+ * datos personales y la respuesta es la de siempre, sin las claves nuevas).
  */
-function convertirFilaHistorial(fila: FilaHistorialVenta, resumen: ResumenProductosVenta): VentaHistorial {
+function convertirFilaHistorial(
+  fila: FilaHistorialVenta,
+  resumen: ResumenProductosVenta,
+  items: ProductoDeVentaHistorial[] | null,
+): VentaHistorial {
   const limiteModificacion = calcularLimiteModificacionVenta(fila);
   const esFiado = esVentaFiada({
     idDeudor: fila.deudor === null ? null : fila.deudor.idDeudor,
@@ -633,10 +654,42 @@ function convertirFilaHistorial(fila: FilaHistorialVenta, resumen: ResumenProduc
     esFiado,
     ...montosFiado,
     ...resumen,
+    // Solo con `incluirDatosEnvio`: datos personales del envío (RNF-VENTAS-03) y todos los productos
+    ...(fila.datosEnvio !== null && items !== null ? { ...fila.datosEnvio, items } : {}),
   };
 }
 
 // --- PRODUCTOS DE LA VENTA EN EL HISTORIAL ---
+
+/**
+ * Agrupa por venta TODOS los renglones de una página para `items` (`incluirDatosEnvio`). A diferencia de
+ * `resumirProductosPorVenta` no recorta ni prioriza por `idProducto`: va en orden de carga (`idDetalle`), igual que los
+ * ítems de `GET /api/ventas/:idVenta`, con el mismo formato (`cantidad` con 3 decimales). Es pura y no modifica la entrada.
+ * @param renglones Renglones de todas las ventas de la página, en cualquier orden.
+ * @returns Los items de cada venta con renglones; una venta sin renglones no aparece.
+ */
+export function agruparItemsPorVenta(
+  renglones: ReadonlyArray<RenglonHistorialVenta>,
+): Map<number, ProductoDeVentaHistorial[]> {
+  const renglonesOrdenados = [...renglones].sort((uno, otro) => uno.idDetalle - otro.idDetalle);
+
+  const itemsPorVenta = new Map<number, ProductoDeVentaHistorial[]>();
+  for (const renglon of renglonesOrdenados) {
+    const item: ProductoDeVentaHistorial = {
+      idProducto: renglon.idProducto,
+      nombreProducto: renglon.nombreProducto,
+      formatoVenta: renglon.formatoVenta,
+      cantidad: formatearMilesimas(renglon.cantidadMilesimas),
+    };
+    const itemsDeLaVenta = itemsPorVenta.get(renglon.idVenta);
+    if (itemsDeLaVenta === undefined) {
+      itemsPorVenta.set(renglon.idVenta, [item]);
+    } else {
+      itemsDeLaVenta.push(item);
+    }
+  }
+  return itemsPorVenta;
+}
 
 /**
  * Agrupa por venta los renglones de una pagina y arma lo que muestra cada tarjeta: los primeros
