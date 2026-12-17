@@ -521,6 +521,8 @@ export const medioPagoHistorialSchema = z
  * tras el recorte, equivalen a no filtrar (lo resuelve el service, igual que `busqueda` en productos).
  * `incluirDatosEnvio` no es un filtro: pide los datos personales del envío y los productos de cada venta. Solo admite `true` y solo
  * junto con `modalidadEntrega=ENVIO` o con `estadoEntrega` (400 en otro caso).
+ * `fechaEntregaDesde`/`fechaEntregaHasta` (día de calendario, inclusivos, desde <= hasta) y `tipoEnvio` filtran los envíos por
+ * fecha de entrega y por tipo. Los tres se suman con AND y actúan solo sobre envíos no anulados, igual que `estadoEntrega`.
  */
 export const consultarHistorialSchema = z
   .object({
@@ -534,6 +536,10 @@ export const consultarHistorialSchema = z
     // Mismos valores que el alta (`MODALIDADES_ENTREGA`), así el filtro no puede divergir del campo que filtra
     modalidadEntrega: z.enum(MODALIDADES_ENTREGA).optional(),
     estadoEntrega: z.enum(ESTADOS_ENTREGA).optional(),
+    // Día de entrega del envío (columna `date`), no la fecha de la venta: no se confunden con `fechaDesde`/`fechaHasta`
+    fechaEntregaDesde: fechaCalendarioSchema.optional(),
+    fechaEntregaHasta: fechaCalendarioSchema.optional(),
+    tipoEnvio: z.enum(TIPOS_ENVIO_FILTRO).optional(),
     medioPago: medioPagoHistorialSchema.optional(),
     textoCliente: z.string().trim().max(TEXTO_CLIENTE_LONGITUD_MAXIMA).optional(),
     numeroComprobante: z.string().trim().max(NUMERO_COMPROBANTE_LONGITUD_MAXIMA).optional(),
@@ -568,6 +574,19 @@ export const consultarHistorialSchema = z
         code: "custom",
         path: ["fechaDesde"],
         message: "fechaDesde no puede ser posterior a fechaHasta",
+      });
+    }
+
+    // Mismo formato AAAA-MM-DD: la comparación de texto equivale a la cronológica
+    if (
+      consulta.fechaEntregaDesde !== undefined &&
+      consulta.fechaEntregaHasta !== undefined &&
+      consulta.fechaEntregaDesde > consulta.fechaEntregaHasta
+    ) {
+      contexto.addIssue({
+        code: "custom",
+        path: ["fechaEntregaDesde"],
+        message: "fechaEntregaDesde no puede ser posterior a fechaEntregaHasta",
       });
     }
   });

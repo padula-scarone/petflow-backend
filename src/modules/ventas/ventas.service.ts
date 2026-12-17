@@ -533,6 +533,10 @@ export function calcularFiltroHistorial(consulta: ConsultarHistorialInput): Filt
     ...(consulta.origen !== undefined ? { origen: consulta.origen } : {}),
     ...(consulta.modalidadEntrega !== undefined ? { modalidadEntrega: consulta.modalidadEntrega } : {}),
     ...(consulta.estadoEntrega !== undefined ? { estadoEntrega: consulta.estadoEntrega } : {}),
+    // Los días de entrega pasan como texto: la columna es `date` y la conversión a fecha la hace el repository
+    ...(consulta.fechaEntregaDesde !== undefined ? { fechaEntregaDesde: consulta.fechaEntregaDesde } : {}),
+    ...(consulta.fechaEntregaHasta !== undefined ? { fechaEntregaHasta: consulta.fechaEntregaHasta } : {}),
+    ...(consulta.tipoEnvio !== undefined ? { tipoEnvio: consulta.tipoEnvio } : {}),
     ...(consulta.medioPago !== undefined ? { medioPago: consulta.medioPago } : {}),
     // Un texto vacío tras el recorte equivale a no filtrar (el front lo manda así cuando el campo está limpio)
     ...(consulta.textoCliente !== undefined && consulta.textoCliente !== ""

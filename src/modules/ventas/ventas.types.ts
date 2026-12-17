@@ -239,6 +239,12 @@ export type FiltroHistorialVentas = {
    * de la lista: por fecha y hora de entrega.
    */
   estadoEntrega?: EstadoEntrega;
+  /** Límite inferior inclusivo del día de entrega (`AAAA-MM-DD`, columna `date`). Limita a envíos no anulados. */
+  fechaEntregaDesde?: string;
+  /** Límite superior inclusivo del día de entrega (`AAAA-MM-DD`, columna `date`). Limita a envíos no anulados. */
+  fechaEntregaHasta?: string;
+  /** Solo envíos de este tipo; `SIN_DEFINIR` es el tipo nulo. Limita a envíos no anulados. */
+  tipoEnvio?: TipoEnvioFiltro;
   /**
    * Un id: ventas con exactamente un pago, y que sea de ese medio (las mixtas no entran).
    * `"MIXTO"`: ventas con más de un pago. Los dos filtros son disjuntos: ninguna venta sale en ambos.

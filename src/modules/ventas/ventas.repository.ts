@@ -953,6 +953,45 @@ const SELECCION_DATOS_ENVIO_PERSONALES = {
 } satisfies Prisma.VentaSelect;
 
 /**
+ * Condiciones de los filtros de envío del historial: `estadoEntrega`, día de entrega (`fechaEntregaDesde`/`fechaEntregaHasta`)
+ * y `tipoEnvio`. Si hay alguno, la lista se limita a envíos no anulados (los dos primeros ítems) y cada filtro suma su ítem;
+ * sin ninguno devuelve una lista vacía y el historial queda como siempre. Se devuelven como lista para que el llamador las
+ * ponga en UN solo `AND`.
+ * La fecha de entrega es una columna `date`: se compara con la fecha de calendario (medianoche UTC) que escribe Prisma, no con
+ * la hora argentina. `SIN_DEFINIR` es el tipo nulo, y en Prisma el nulo se pide con `null`, no con una igualdad de texto.
+ */
+function construirCondicionesEnvio(filtro: FiltroHistorialVentas): Prisma.VentaWhereInput[] {
+  // `textoAFechaCalendario` devuelve `null` si no hay texto: así "hay filtro" y "el valor" salen de la misma variable
+  const fechaEntregaDesde = textoAFechaCalendario(filtro.fechaEntregaDesde);
+  const fechaEntregaHasta = textoAFechaCalendario(filtro.fechaEntregaHasta);
+  const hayFiltroDeEnvio =
+    filtro.estadoEntrega !== undefined ||
+    fechaEntregaDesde !== null ||
+    fechaEntregaHasta !== null ||
+    filtro.tipoEnvio !== undefined;
+  if (!hayFiltroDeEnvio) {
+    return [];
+  }
+
+  const condiciones: Prisma.VentaWhereInput[] = [{ modalidadEntrega: "ENVIO" }, { estado: { not: "ANULADA" } }];
+  if (filtro.estadoEntrega !== undefined) {
+    condiciones.push({ fechaHoraEntregado: filtro.estadoEntrega === "PENDIENTE" ? null : { not: null } });
+  }
+  if (fechaEntregaDesde !== null || fechaEntregaHasta !== null) {
+    condiciones.push({
+      fechaEntrega: {
+        ...(fechaEntregaDesde !== null ? { gte: fechaEntregaDesde } : {}),
+        ...(fechaEntregaHasta !== null ? { lte: fechaEntregaHasta } : {}),
+      },
+    });
+  }
+  if (filtro.tipoEnvio !== undefined) {
+    condiciones.push({ tipoEnvio: filtro.tipoEnvio === "SIN_DEFINIR" ? null : filtro.tipoEnvio });
+  }
+  return condiciones;
+}
+
+/**
  * Traduce el filtro del historial a la condición de Prisma.
  * Cada filtro presente suma una condición y todas se combinan con AND (son claves del mismo objeto).
  * Se arma con propiedades condicionales porque el tsconfig no admite asignar `undefined` a una propiedad opcional.
@@ -961,6 +1000,7 @@ const SELECCION_DATOS_ENVIO_PERSONALES = {
  */
 function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMixtas: number[]): Prisma.VentaWhereInput {
   const hayFiltroDeFecha = filtro.fechaDesdeInclusiva !== undefined || filtro.fechaHastaExclusiva !== undefined;
+  const condicionesEnvio = construirCondicionesEnvio(filtro);
 
   return {
     ...(hayFiltroDeFecha
@@ -977,17 +1017,10 @@ function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMix
     ...(filtro.origen !== undefined ? { origen: filtro.origen } : {}),
     // Es una columna propia de la venta (no una relación): filtro de igualdad, como `origen`
     ...(filtro.modalidadEntrega !== undefined ? { modalidadEntrega: filtro.modalidadEntrega } : {}),
-    // Solo envíos no anulados, con o sin marca. Va dentro de `AND` y no como claves sueltas: así no pisa los filtros
-    // `estado` ni `modalidadEntrega` y se combina con ellos (una combinación contradictoria da lista vacía)
-    ...(filtro.estadoEntrega !== undefined
-      ? {
-          AND: [
-            { modalidadEntrega: "ENVIO" },
-            { estado: { not: "ANULADA" } },
-            { fechaHoraEntregado: filtro.estadoEntrega === "PENDIENTE" ? null : { not: null } },
-          ],
-        }
-      : {}),
+    // Filtros de envío (`estadoEntrega`, día de entrega y tipo): solo envíos no anulados. Van dentro de UN solo `AND` y no
+    // como claves sueltas: así no pisan los filtros `estado` ni `modalidadEntrega` y se combinan con ellos (una combinación
+    // contradictoria da lista vacía). Con `estadoEntrega` los tres primeros ítems son los de siempre y en el mismo orden
+    ...(condicionesEnvio.length > 0 ? { AND: condicionesEnvio } : {}),
     // Medio puntual: exactamente un pago y de ese medio. Se logra con "some" del medio y excluyendo las ventas mixtas
     // (más de un pago), así una venta que usó ese medio junto con otro sale solo con "MIXTO" y nunca en los dos filtros.
     // "MIXTO": las ventas con más de un pago, por sus ids. Ambos usan la misma lista de ids mixtos, de modo que sus
