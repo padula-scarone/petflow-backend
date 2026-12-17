@@ -410,6 +410,12 @@ export const ESTADOS_VENTA_HISTORIAL = ["COMPLETADA", "PENDIENTE_PAGO", "ANULADA
 /** Valores del filtro `estadoEntrega`: envíos no anulados sin marca de entrega (PENDIENTE) o con ella (ENTREGADO). */
 export const ESTADOS_ENTREGA = ["PENDIENTE", "ENTREGADO"] as const;
 
+/**
+ * Valores del filtro `tipoEnvio`: los dos tipos que se cargan en el alta más `SIN_DEFINIR`, que es el tipo de envío nulo
+ * (un envío sin indicar quién lo lleva). `SIN_DEFINIR` solo existe como filtro: no se puede cargar ni se devuelve.
+ */
+export const TIPOS_ENVIO_FILTRO = [...TIPOS_ENVIO, "SIN_DEFINIR"] as const;
+
 /** Tamaño de página cuando el cliente no lo indica. */
 export const CANTIDAD_POR_PAGINA_PREDETERMINADA = 20;
 
@@ -565,6 +571,16 @@ export const consultarHistorialSchema = z
       });
     }
   });
+
+// --- RESUMEN DE ENVÍOS: ESQUEMA ---
+
+/**
+ * Contrato de entrada de `GET /api/ventas/envios/resumen` (query param, opcional). `tipoEnvio` es PROPIO, UBER o SIN_DEFINIR en
+ * mayúsculas; un valor vacío o repetido es 400 (es un enumerado, como `modalidadEntrega`). No pagina: no devuelve filas.
+ */
+export const consultarResumenEnviosSchema = z.object({
+  tipoEnvio: z.enum(TIPOS_ENVIO_FILTRO).optional(),
+});
 
 // --- CONSULTA DE UNA VENTA: ESQUEMA ---
 

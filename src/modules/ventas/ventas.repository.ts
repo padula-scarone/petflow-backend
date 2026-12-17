@@ -29,6 +29,7 @@ import type {
   AnularVentaInput,
   CobroARevertir,
   CobroFiadoCalculado,
+  ConteosResumenEnvios,
   DecisionAnulacion,
   DecisionReversionVenta,
   DescuentoVigente,
@@ -36,6 +37,7 @@ import type {
   DatosSeguimientoEnvio,
   EstadoVenta,
   FiltroHistorialVentas,
+  FiltroResumenEnvios,
   LecturaReversionVenta,
   LiquidarFiadoInput,
   MarcaEntregaGuardada,
@@ -1335,6 +1337,64 @@ export async function buscarVentaSinMarca(idVenta: number): Promise<VentaSinMarc
     where: { idVenta },
     select: { modalidadEntrega: true, estado: true },
   });
+}
+
+// --- RESUMEN DE ENVÍOS ---
+
+/** Fila de la consulta del resumen: los conteos llegan como `integer` (`::int`) y por eso como número. */
+type FilaSqlResumenEnvios = {
+  pendientes: number;
+  atrasados: number;
+  para_hoy: number;
+  para_manana: number;
+  entregados: number;
+};
+
+/**
+ * Cuenta los envíos no anulados por situación de entrega, con UNA sola sentencia (`COUNT(*) FILTER`) y sin transacción: una
+ * sola sentencia ya lee una foto consistente. No trae filas ni datos personales.
+ * Es SQL propio (`$queryRaw`) porque Prisma no puede calcular varios conteos condicionales en una consulta. Los valores van
+ * como parámetros (`Prisma.sql`), nunca concatenados; el texto fijo son literales de la regla de negocio.
+ * Tipos de las columnas (`schema.prisma`): `modalidad_entrega` y `estado` son enumerados (`modalidad_entrega`, `estado_venta`)
+ * y se comparan con literales sin tipo, que PostgreSQL resuelve al enumerado (por eso no llevan cast); `tipo_envio` es
+ * `varchar(10)`; `fecha_entrega` es `date` y se compara con parámetros `::date`; `fecha_hora_entregado` es `timestamptz` y solo se
+ * pregunta si es nulo. `COUNT(*)` llega como `bigint`, por eso `::int`. TypeScript no valida los nombres de tablas y columnas.
+ * Las ventas sin `fecha_entrega` (envíos anteriores) cuentan como pendientes pero no como atrasadas, de hoy ni de mañana (la
+ * comparación con NULL no es verdadera).
+ * @param filtro Tipo de envío opcional y las fechas de hoy y de mañana, ya resueltas por el service.
+ */
+export async function contarResumenEnvios(filtro: FiltroResumenEnvios): Promise<ConteosResumenEnvios> {
+  // `SIN_DEFINIR` es el tipo nulo: se pregunta con IS NULL, no con una igualdad
+  const condicionTipoEnvio =
+    filtro.tipoEnvio === undefined
+      ? Prisma.empty
+      : filtro.tipoEnvio === "SIN_DEFINIR"
+        ? Prisma.sql`AND tipo_envio IS NULL`
+        : Prisma.sql`AND tipo_envio = ${filtro.tipoEnvio}`;
+
+  const filas = await prisma.$queryRaw<FilaSqlResumenEnvios[]>(Prisma.sql`
+    SELECT
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NULL)::int AS pendientes,
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NULL AND fecha_entrega < ${filtro.hoy}::date)::int AS atrasados,
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NULL AND fecha_entrega = ${filtro.hoy}::date)::int AS para_hoy,
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NULL AND fecha_entrega = ${filtro.manana}::date)::int AS para_manana,
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NOT NULL)::int AS entregados
+    FROM public.ventas
+    WHERE modalidad_entrega = 'ENVIO' AND estado <> 'ANULADA' ${condicionTipoEnvio}
+  `);
+
+  // Un agregado sin GROUP BY siempre devuelve una fila (con ceros si no hay envíos): que falte sería un fallo, no un "0"
+  const fila = filas[0];
+  if (fila === undefined) {
+    throw new Error("El resumen de envíos no devolvió ninguna fila");
+  }
+  return {
+    pendientes: fila.pendientes,
+    atrasados: fila.atrasados,
+    paraHoy: fila.para_hoy,
+    paraManana: fila.para_manana,
+    entregados: fila.entregados,
+  };
 }
 
 // --- UTILIDADES ---

@@ -85,6 +85,7 @@ import {
   anularVentaCuerpoSchema,
   CANTIDAD_POR_PAGINA_PREDETERMINADA,
   consultarHistorialSchema,
+  consultarResumenEnviosSchema,
   consultarVentaSchema,
   ID_PRODUCTO_MAXIMO,
   ID_VENTA_MAXIMO,
@@ -2414,6 +2415,34 @@ const parametrosHistorial = Object.entries(esquemaConsultaHistorial.properties ?
   schema: esquema,
 }));
 
+// --- RESUMEN DE ENVÍOS ---
+
+// El parámetro se deriva del esquema Zod real, igual que los del historial, para que no se desactualice
+const esquemaConsultaResumenEnvios = z.toJSONSchema(consultarResumenEnviosSchema, { io: "input", target: "draft-7" });
+const parametroTipoEnvioResumen = {
+  name: "tipoEnvio",
+  in: "query",
+  required: false,
+  description:
+    "Solo los envíos con este tipo: PROPIO, UBER o SIN_DEFINIR (envío sin tipo cargado), en mayúsculas. Un valor vacío, repetido o en otro formato es 400. " +
+    "Sin él se cuentan todos los envíos.",
+  schema: (esquemaConsultaResumenEnvios.properties ?? {}).tipoEnvio,
+};
+
+/** Respuesta exitosa de `GET /api/ventas/envios/resumen` (ver `ConsultarResumenEnviosResponse`). */
+const resumenEnviosConsultado = {
+  type: "object",
+  properties: {
+    exito: { type: "boolean", example: true },
+    pendientes: { type: "integer", example: 7, description: "Envíos sin marca de entrega, con o sin `fechaEntrega`" },
+    atrasados: { type: "integer", example: 2, description: "Pendientes con `fechaEntrega` anterior a hoy (hora de Argentina)" },
+    paraHoy: { type: "integer", example: 3, description: "Pendientes con `fechaEntrega` igual a hoy (hora de Argentina)" },
+    paraManana: { type: "integer", example: 1, description: "Pendientes con `fechaEntrega` igual a mañana (hora de Argentina)" },
+    entregados: { type: "integer", example: 12, description: "Envíos con marca de entrega" },
+  },
+  required: ["exito", "pendientes", "atrasados", "paraHoy", "paraManana", "entregados"],
+};
+
 // --- CATÁLOGO DE PRODUCTOS Y MEDIOS DE PAGO ---
 
 // El parámetro se deriva del esquema Zod real, igual que los del historial, para que no se desactualice
@@ -4469,6 +4498,32 @@ export const openapiDocument = {
           "409": {
             description: "No hay una caja abierta",
             content: { "application/json": { schema: errorNegocio } },
+          },
+          ...respuestasProteccion,
+        },
+      },
+    },
+    "/api/ventas/envios/resumen": {
+      get: {
+        tags: ["Ventas"],
+        security: [{ bearerAuth: [] }],
+        summary: "Resumen de envíos: pendientes, atrasados, para hoy, para mañana y entregados",
+        description:
+          "Cuenta los envíos (`modalidadEntrega` ENVIO) no anulados con UNA sola consulta a la base; no pagina ni devuelve filas ni datos personales. " +
+          "`pendientes` son los envíos sin marca de entrega (incluidos los anteriores que no tienen `fechaEntrega`); `atrasados`, `paraHoy` y `paraManana` son " +
+          "pendientes con `fechaEntrega` anterior a hoy, igual a hoy e igual a mañana (los sin `fechaEntrega` no cuentan en esos tres); `entregados` son los que tienen marca. " +
+          "\"Hoy\" es el de Argentina (UTC-3). Con `tipoEnvio` cuenta solo ese tipo (`SIN_DEFINIR` = sin tipo cargado). " +
+          "Los números coinciden con `GET /api/ventas` filtrado con `estadoEntrega`. " +
+          "Requiere sesión (roles VENDEDOR, GESTOR_COMERCIAL o GERENTE, los mismos del historial); no exige caja abierta.",
+        parameters: [parametroTipoEnvioResumen],
+        responses: {
+          "200": {
+            description: "Conteos de envíos",
+            content: { "application/json": { schema: resumenEnviosConsultado } },
+          },
+          "400": {
+            description: "`tipoEnvio` fuera de PROPIO/UBER/SIN_DEFINIR, vacío o repetido",
+            content: { "application/json": { schema: errorValidacionConsulta } },
           },
           ...respuestasProteccion,
         },

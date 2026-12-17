@@ -2,6 +2,7 @@ import { Router } from "express";
 import { requerirRol } from "../auth/auth.middleware.js";
 import {
   getConsultarHistorial,
+  getConsultarResumenEnvios,
   getConsultarVenta,
   patchMarcarEntrega,
   postAnularVenta,
@@ -19,6 +20,10 @@ ventasRouter.post("/", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), p
 
 // GET /api/ventas: historial paginado con filtros (fecha, producto, estado, origen, modalidad y estado de entrega, medio de pago, deudor y comprobante). Requiere sesión validada (CUB 1.2)
 ventasRouter.get("/", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), getConsultarHistorial);
+
+// GET /api/ventas/envios/resumen: conteos de envíos (pendientes, atrasados, para hoy y mañana, entregados). Requiere sesión validada.
+// Las rutas fijas van antes que las de parámetro (`/:idVenta`); no chocan igual porque esta tiene dos segmentos
+ventasRouter.get("/envios/resumen", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), getConsultarResumenEnvios);
 
 // GET /api/ventas/:idVenta: detalle de una venta con ítems y pagos. Requiere sesión validada; no exige caja abierta
 ventasRouter.get("/:idVenta", requerirRol("VENDEDOR", "GESTOR_COMERCIAL", "GERENTE"), getConsultarVenta);

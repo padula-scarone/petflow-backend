@@ -9,6 +9,7 @@ import type {
   anularVentaCuerpoSchema,
   anularVentaParametrosSchema,
   consultarHistorialSchema,
+  consultarResumenEnviosSchema,
   consultarVentaSchema,
   ESTADOS_ENTREGA,
   ESTADOS_VENTA_HISTORIAL,
@@ -18,6 +19,7 @@ import type {
   marcarEntregaParametrosSchema,
   registrarVentaSchema,
   TIPOS_ENVIO,
+  TIPOS_ENVIO_FILTRO,
 } from "./ventas.schemas.js";
 
 // --- TIPOS DE ENTRADA ---
@@ -176,6 +178,40 @@ export type RegistrarVentaResponse = {
   } & FechaHorarioEntrega &
     DatosSeguimientoEnvio;
 };
+
+// --- RESUMEN DE ENVÍOS ---
+
+/** Query validada de `GET /api/ventas/envios/resumen`, inferida del esquema Zod. */
+export type ConsultarResumenEnviosInput = z.infer<typeof consultarResumenEnviosSchema>;
+
+/** Valor del filtro `tipoEnvio`: PROPIO, UBER o SIN_DEFINIR (tipo de envío nulo). */
+export type TipoEnvioFiltro = (typeof TIPOS_ENVIO_FILTRO)[number];
+
+/** Filtro del resumen ya traducido: el tipo y las dos fechas de calendario (`AAAA-MM-DD`, hora de Argentina) ya resueltas. */
+export type FiltroResumenEnvios = {
+  tipoEnvio?: TipoEnvioFiltro;
+  /** Hoy en Argentina. */
+  hoy: string;
+  /** El día siguiente a `hoy`. */
+  manana: string;
+};
+
+/** Conteos del resumen de envíos no anulados. Son enteros; ningún envío cuenta en `pendientes` y en `entregados` a la vez. */
+export type ConteosResumenEnvios = {
+  /** Envíos sin marca de entrega (incluye los que no tienen `fechaEntrega`). */
+  pendientes: number;
+  /** Pendientes con `fechaEntrega` anterior a hoy. */
+  atrasados: number;
+  /** Pendientes con `fechaEntrega` igual a hoy. */
+  paraHoy: number;
+  /** Pendientes con `fechaEntrega` igual a mañana. */
+  paraManana: number;
+  /** Envíos con marca de entrega. */
+  entregados: number;
+};
+
+/** Respuesta exitosa de `GET /api/ventas/envios/resumen`. */
+export type ConsultarResumenEnviosResponse = { exito: true } & ConteosResumenEnvios;
 
 // --- HISTORIAL DE VENTAS: ENTRADA Y FILTRO ---
 

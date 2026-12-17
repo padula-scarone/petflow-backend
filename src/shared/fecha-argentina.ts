@@ -23,6 +23,22 @@ export function calcularHoyArgentina(ahora: Date): string {
   return instanteArgentino.toISOString().slice(0, 10);
 }
 
+// --- DÍA SIGUIENTE ---
+
+/**
+ * Devuelve la fecha de calendario (`AAAA-MM-DD`) del día siguiente a la recibida.
+ * Es pura y suma el día con aritmética UTC sobre las partes del texto (la fecha es un día de calendario, no un instante):
+ * no usa la hora local ni la zona horaria de la máquina. `Date.UTC` normaliza el desborde, así que cruza el fin de mes, el
+ * de año y el 29 de febrero de un año bisiesto.
+ * @param fecha Fecha de calendario `AAAA-MM-DD` ya validada (por ejemplo la de `calcularHoyArgentina`).
+ * @example calcularDiaSiguiente("2026-12-31") // "2027-01-01"
+ * @example calcularDiaSiguiente("2028-02-28") // "2028-02-29" (año bisiesto)
+ */
+export function calcularDiaSiguiente(fecha: string): string {
+  const instante = new Date(Date.UTC(Number(fecha.slice(0, 4)), Number(fecha.slice(5, 7)) - 1, Number(fecha.slice(8, 10)) + 1));
+  return instante.toISOString().slice(0, 10);
+}
+
 // --- SEMANA ---
 
 /**

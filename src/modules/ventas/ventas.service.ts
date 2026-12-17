@@ -3,6 +3,7 @@ import {
   buscarHistorialVentas,
   buscarVentaPorId,
   buscarVentaSinMarca,
+  contarResumenEnvios,
   escribirMarcaEntrega,
   liquidarFiadoAtomico,
   registrarVentaAtomica,
@@ -14,7 +15,11 @@ import type { Deudor } from "../deudores/deudores.types.js";
 import { calcularMontoConAjuste } from "../../shared/ajuste-medio-pago.js";
 import { Decimal, redondearAMoneda } from "../../shared/decimal.js";
 import { esVentaFiada } from "../../shared/es-fiado.js";
-import { calcularHoyArgentina, HORAS_DESFASE_ARGENTINA_RESPECTO_UTC } from "../../shared/fecha-argentina.js";
+import {
+  calcularDiaSiguiente,
+  calcularHoyArgentina,
+  HORAS_DESFASE_ARGENTINA_RESPECTO_UTC,
+} from "../../shared/fecha-argentina.js";
 import { calcularImporteAdeudado } from "../../shared/importe-adeudado.js";
 import { armarPagosFiado } from "../../shared/pagos-fiado.js";
 import { repartirReversionCobro, type ReversionDePago } from "../../shared/reparto-reversion-cobro.js";
@@ -44,6 +49,8 @@ import type {
   CobroRevertidoRespuesta,
   ConsultarHistorialInput,
   ConsultarHistorialResponse,
+  ConsultarResumenEnviosInput,
+  ConsultarResumenEnviosResponse,
   ConsultarVentaInput,
   ConsultarVentaResponse,
   DecisionAnulacion,
@@ -480,6 +487,28 @@ export async function consultarHistorial(consulta: ConsultarHistorialInput): Pro
       totalPaginas: calcularTotalPaginas(paginaEncontrada.totalRegistros, consulta.cantidadPorPagina),
     },
   };
+}
+
+// --- RESUMEN DE ENVÍOS ---
+
+/**
+ * Cuenta los envíos no anulados por situación de entrega: pendientes, atrasados, para hoy, para mañana y entregados.
+ * "Hoy" es el de Argentina (`calcularHoyArgentina`) y "mañana" el día siguiente (`calcularDiaSiguiente`). El reloj lo recibe
+ * como parámetro (por defecto el del servidor) para poder probar cualquier instante. No pagina ni devuelve filas.
+ * @param consulta Query ya validada por Zod (`tipoEnvio` opcional).
+ * @param ahora Instante de referencia; lo toma quien orquesta.
+ */
+export async function consultarResumenEnvios(
+  consulta: ConsultarResumenEnviosInput,
+  ahora: Date = new Date(),
+): Promise<ConsultarResumenEnviosResponse> {
+  const hoy = calcularHoyArgentina(ahora);
+  const conteos = await contarResumenEnvios({
+    ...(consulta.tipoEnvio !== undefined ? { tipoEnvio: consulta.tipoEnvio } : {}),
+    hoy,
+    manana: calcularDiaSiguiente(hoy),
+  });
+  return { exito: true, ...conteos };
 }
 
 // --- CÁLCULO PURO DEL HISTORIAL ---
