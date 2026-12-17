@@ -1054,8 +1054,10 @@ function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMix
 
 /**
  * Orden de la lista del historial. Con `estadoEntrega` PENDIENTE, los envíos que hay que entregar antes van primero:
- * fecha de entrega y hora "desde" ascendentes con los nulos al final, y desempate por id. En cualquier otro caso, fecha
- * de la venta e id descendentes. Los dos terminan en el id, así que la paginación no repite ni saltea filas.
+ * fecha de entrega y hora "desde" ascendentes con los nulos al final, y desempate por id. Con ENTREGADO, al revés: los
+ * entregados más recientes primero (fecha de entrega y hora "desde" descendentes, nulos al final, desempate por id
+ * descendente). En cualquier otro caso, fecha de la venta e id descendentes. Todos terminan en el id, así que la
+ * paginación no repite ni saltea filas.
  */
 function construirOrdenHistorial(filtro: FiltroHistorialVentas): Prisma.VentaOrderByWithRelationInput[] {
   if (filtro.estadoEntrega === "PENDIENTE") {
@@ -1063,6 +1065,14 @@ function construirOrdenHistorial(filtro: FiltroHistorialVentas): Prisma.VentaOrd
       { fechaEntrega: { sort: "asc", nulls: "last" } },
       { horaEntregaDesde: { sort: "asc", nulls: "last" } },
       { idVenta: "asc" },
+    ];
+  }
+  if (filtro.estadoEntrega === "ENTREGADO") {
+    // "nulls last" explícito: en PostgreSQL un orden descendente pondría los nulos primero por omisión
+    return [
+      { fechaEntrega: { sort: "desc", nulls: "last" } },
+      { horaEntregaDesde: { sort: "desc", nulls: "last" } },
+      { idVenta: "desc" },
     ];
   }
   return [{ fechaHora: "desc" }, { idVenta: "desc" }];

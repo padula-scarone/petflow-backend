@@ -2386,7 +2386,8 @@ const descripcionesParametrosHistorial: Record<string, string> = {
   modalidadEntrega: "Solo ventas con esta modalidad de entrega (RETIRO o ENVIO), en mayúsculas.",
   estadoEntrega:
     "Solo envíos no anulados: PENDIENTE (sin marca de entrega) o ENTREGADO (con marca), en mayúsculas. Se combina con AND con los demás " +
-    "filtros. Con PENDIENTE la lista se ordena por `fechaEntrega` y `horaEntregaDesde` ascendentes (nulos al final), con desempate por id.",
+    "filtros. Con PENDIENTE la lista se ordena por `fechaEntrega` y `horaEntregaDesde` ascendentes (nulos al final), con desempate por id. " +
+    "Con ENTREGADO, por `fechaEntrega` y `horaEntregaDesde` descendentes (nulos al final), con desempate por id descendente.",
   fechaEntregaDesde:
     "Día de entrega inicial inclusivo (AAAA-MM-DD, la `fechaEntrega` del envío; no la fecha de la venta). Limita a envíos no anulados, igual que " +
     "`estadoEntrega`; los envíos sin `fechaEntrega` no coinciden. Se combina con AND con los demás filtros y no puede ser posterior a `fechaEntregaHasta`.",
@@ -4406,7 +4407,8 @@ export const openapiDocument = {
         summary: "Consultar el historial de ventas (paginado, con filtros)",
         description:
           "Alimenta la grilla del historial. Orden: fecha de la venta descendente con desempate por id descendente; " +
-          "con `estadoEntrega=PENDIENTE`, `fechaEntrega` y `horaEntregaDesde` ascendentes (nulos al final) con desempate por id. " +
+          "con `estadoEntrega=PENDIENTE`, `fechaEntrega` y `horaEntregaDesde` ascendentes (nulos al final) con desempate por id; " +
+          "con `estadoEntrega=ENTREGADO`, `fechaEntrega` y `horaEntregaDesde` descendentes (nulos al final) con desempate por id descendente. " +
           "Los filtros son opcionales y se combinan con AND (fechas, producto, estado, origen, modalidad y estado de entrega, fecha de entrega, tipo de envío, texto del envío (destinatario o dirección), medio de pago, nombre del deudor y comprobante). " +
           "`fechaEntregaDesde`, `fechaEntregaHasta`, `tipoEnvio` y `textoEnvio` limitan a envíos no anulados, igual que `estadoEntrega`. " +
           "Cada venta trae `tipoEnvio`, `fechaEntrega`, `horaEntregaDesde`, `horaEntregaHasta` y `fechaHoraEntregado`, nulos con retiro; " +

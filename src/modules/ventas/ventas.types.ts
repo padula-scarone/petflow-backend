@@ -235,8 +235,8 @@ export type FiltroHistorialVentas = {
   /** Solo ventas con esta modalidad de entrega (RETIRO o ENVIO). */
   modalidadEntrega?: ModalidadEntrega;
   /**
-   * Solo envíos no anulados, sin marca de entrega (PENDIENTE) o con ella (ENTREGADO). Con PENDIENTE cambia además el orden
-   * de la lista: por fecha y hora de entrega.
+   * Solo envíos no anulados, sin marca de entrega (PENDIENTE) o con ella (ENTREGADO). Cambia además el orden de la lista:
+   * por fecha y hora de entrega, ascendente con PENDIENTE y descendente con ENTREGADO.
    */
   estadoEntrega?: EstadoEntrega;
   /** Límite inferior inclusivo del día de entrega (`AAAA-MM-DD`, columna `date`). Limita a envíos no anulados. */
