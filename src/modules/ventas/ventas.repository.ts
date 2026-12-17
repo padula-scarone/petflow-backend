@@ -954,7 +954,7 @@ const SELECCION_DATOS_ENVIO_PERSONALES = {
 
 /**
  * Condiciones de los filtros de envío del historial: `estadoEntrega`, día de entrega (`fechaEntregaDesde`/`fechaEntregaHasta`)
- * y `tipoEnvio`. Si hay alguno, la lista se limita a envíos no anulados (los dos primeros ítems) y cada filtro suma su ítem;
+ * `tipoEnvio` y `textoEnvio`. Si hay alguno, la lista se limita a envíos no anulados (los dos primeros ítems) y cada filtro suma su ítem;
  * sin ninguno devuelve una lista vacía y el historial queda como siempre. Se devuelven como lista para que el llamador las
  * ponga en UN solo `AND`.
  * La fecha de entrega es una columna `date`: se compara con la fecha de calendario (medianoche UTC) que escribe Prisma, no con
@@ -968,7 +968,8 @@ function construirCondicionesEnvio(filtro: FiltroHistorialVentas): Prisma.VentaW
     filtro.estadoEntrega !== undefined ||
     fechaEntregaDesde !== null ||
     fechaEntregaHasta !== null ||
-    filtro.tipoEnvio !== undefined;
+    filtro.tipoEnvio !== undefined ||
+    filtro.textoEnvio !== undefined;
   if (!hayFiltroDeEnvio) {
     return [];
   }
@@ -987,6 +988,16 @@ function construirCondicionesEnvio(filtro: FiltroHistorialVentas): Prisma.VentaW
   }
   if (filtro.tipoEnvio !== undefined) {
     condiciones.push({ tipoEnvio: filtro.tipoEnvio === "SIN_DEFINIR" ? null : filtro.tipoEnvio });
+  }
+  // Destinatario O dirección (cada uno con "contains" sin distinguir mayúsculas, ILIKE; no ignora acentos). `%` y `_` actúan
+  // como comodines de LIKE. Las dos columnas son nulables: un envío sin dato en una de ellas coincide por la otra
+  if (filtro.textoEnvio !== undefined) {
+    condiciones.push({
+      OR: [
+        { destinatarioEnvio: { contains: filtro.textoEnvio, mode: "insensitive" } },
+        { direccionEnvio: { contains: filtro.textoEnvio, mode: "insensitive" } },
+      ],
+    });
   }
   return condiciones;
 }

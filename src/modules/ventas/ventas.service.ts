@@ -537,6 +537,8 @@ export function calcularFiltroHistorial(consulta: ConsultarHistorialInput): Filt
     ...(consulta.fechaEntregaDesde !== undefined ? { fechaEntregaDesde: consulta.fechaEntregaDesde } : {}),
     ...(consulta.fechaEntregaHasta !== undefined ? { fechaEntregaHasta: consulta.fechaEntregaHasta } : {}),
     ...(consulta.tipoEnvio !== undefined ? { tipoEnvio: consulta.tipoEnvio } : {}),
+    // Un texto vacío tras el recorte equivale a no filtrar, igual que `textoCliente`
+    ...(consulta.textoEnvio !== undefined && consulta.textoEnvio !== "" ? { textoEnvio: consulta.textoEnvio } : {}),
     ...(consulta.medioPago !== undefined ? { medioPago: consulta.medioPago } : {}),
     // Un texto vacío tras el recorte equivale a no filtrar (el front lo manda así cuando el campo está limpio)
     ...(consulta.textoCliente !== undefined && consulta.textoCliente !== ""

@@ -97,6 +97,7 @@ import {
   PAGINA_MAXIMA,
   registrarVentaSchema,
   TEXTO_CLIENTE_LONGITUD_MAXIMA,
+  TEXTO_ENVIO_LONGITUD_MAXIMA,
   TIPOS_ENVIO,
   VALOR_MEDIO_PAGO_MIXTO,
 } from "../modules/ventas/ventas.schemas.js";
@@ -2395,6 +2396,10 @@ const descripcionesParametrosHistorial: Record<string, string> = {
   tipoEnvio:
     "Solo envíos de este tipo: PROPIO, UBER o SIN_DEFINIR (envío sin tipo cargado), en mayúsculas. Limita a envíos no anulados, igual que " +
     "`estadoEntrega`. Se combina con AND con los demás filtros; con `estado=ANULADA` la lista queda vacía.",
+  textoEnvio:
+    `Texto contenido en el destinatario o en la dirección del envío (máximo ${TEXTO_ENVIO_LONGITUD_MAXIMA} caracteres), sin distinguir mayúsculas pero sí acentos. ` +
+    "Coincidencia parcial. Vacío tras recortar equivale a no filtrar. Limita a envíos no anulados, igual que `estadoEntrega`. " +
+    "Los caracteres `%` y `_` actúan como comodines. Es un dato personal: no conviene mandarlo en una URL que otros sistemas registren.",
   medioPago:
     `Id de un medio de pago (entero positivo, máximo ${ID_MEDIO_PAGO_MAXIMO}) o el literal \`${VALOR_MEDIO_PAGO_MIXTO}\` en mayúsculas. ` +
     "Con un id: solo las ventas con exactamente un pago, y que ese pago sea de ese medio. " +
@@ -4402,8 +4407,8 @@ export const openapiDocument = {
         description:
           "Alimenta la grilla del historial. Orden: fecha de la venta descendente con desempate por id descendente; " +
           "con `estadoEntrega=PENDIENTE`, `fechaEntrega` y `horaEntregaDesde` ascendentes (nulos al final) con desempate por id. " +
-          "Los filtros son opcionales y se combinan con AND (fechas, producto, estado, origen, modalidad y estado de entrega, fecha de entrega, tipo de envío, medio de pago, nombre del deudor y comprobante). " +
-          "`fechaEntregaDesde`, `fechaEntregaHasta` y `tipoEnvio` limitan a envíos no anulados, igual que `estadoEntrega`. " +
+          "Los filtros son opcionales y se combinan con AND (fechas, producto, estado, origen, modalidad y estado de entrega, fecha de entrega, tipo de envío, texto del envío (destinatario o dirección), medio de pago, nombre del deudor y comprobante). " +
+          "`fechaEntregaDesde`, `fechaEntregaHasta`, `tipoEnvio` y `textoEnvio` limitan a envíos no anulados, igual que `estadoEntrega`. " +
           "Cada venta trae `tipoEnvio`, `fechaEntrega`, `horaEntregaDesde`, `horaEntregaHasta` y `fechaHoraEntregado`, nulos con retiro; " +
           "la dirección, el destinatario, el teléfono y las notas del envío no se devuelven aquí salvo con `incluirDatosEnvio=true` (ver ese parámetro). " +
           "Una página fuera de rango devuelve 200 con lista vacía. " +
@@ -4422,7 +4427,7 @@ export const openapiDocument = {
           },
           "400": {
             description:
-              "Parámetros de consulta inválidos (formato, rango, fecha inexistente, rango de fechas invertido (`fechaDesde`/`fechaHasta` o `fechaEntregaDesde`/`fechaEntregaHasta`), `tipoEnvio` fuera de PROPIO/UBER/SIN_DEFINIR, `origen` fuera de MOSTRADOR/DIGITAL, `modalidadEntrega` fuera de RETIRO/ENVIO, " +
+              "Parámetros de consulta inválidos (formato, rango, fecha inexistente, rango de fechas invertido (`fechaDesde`/`fechaHasta` o `fechaEntregaDesde`/`fechaEntregaHasta`), `tipoEnvio` fuera de PROPIO/UBER/SIN_DEFINIR, `textoEnvio` más largo que su máximo o con carácter nulo, `origen` fuera de MOSTRADOR/DIGITAL, `modalidadEntrega` fuera de RETIRO/ENVIO, " +
               "`estadoEntrega` fuera de PENDIENTE/ENTREGADO, `incluirDatosEnvio` distinto de `true` o sin `modalidadEntrega=ENVIO` ni `estadoEntrega`, " +
               "`medioPago` que no es un id positivo ni `MIXTO` en mayúsculas, o `textoCliente` (nombre del deudor) / `numeroComprobante` más largos que su máximo)",
             content: { "application/json": { schema: errorValidacionConsulta } },

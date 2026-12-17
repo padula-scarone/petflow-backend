@@ -445,6 +445,16 @@ export const ID_MEDIO_PAGO_MAXIMO = 2_147_483_647;
 /** Largo máximo de `textoCliente`: coincide con la columna `deudores.nombre_completo` (VARCHAR(100)), por la que se busca. */
 export const TEXTO_CLIENTE_LONGITUD_MAXIMA = 100;
 
+/**
+ * Largo máximo de `textoEnvio`. Las columnas por las que se busca (`destinatario_envio` y `direccion_envio`) admiten más, pero un
+ * texto de búsqueda más largo que esto no es un uso razonable y acota el patrón que recibe la base.
+ */
+export const TEXTO_ENVIO_LONGITUD_MAXIMA = 100;
+
+/** Mensajes fijos de `textoEnvio`: no repiten el valor recibido, porque es un dato personal (RNF-VENTAS-03). */
+const MENSAJE_TEXTO_ENVIO_TIPO = "textoEnvio debe ser texto";
+const MENSAJE_TEXTO_ENVIO_LONGITUD = `textoEnvio admite hasta ${TEXTO_ENVIO_LONGITUD_MAXIMA} caracteres`;
+
 /** Largo máximo de `numeroComprobante`: coincide con la columna `numero_comprobante` (VARCHAR(30)). */
 export const NUMERO_COMPROBANTE_LONGITUD_MAXIMA = 30;
 
@@ -523,6 +533,8 @@ export const medioPagoHistorialSchema = z
  * junto con `modalidadEntrega=ENVIO` o con `estadoEntrega` (400 en otro caso).
  * `fechaEntregaDesde`/`fechaEntregaHasta` (día de calendario, inclusivos, desde <= hasta) y `tipoEnvio` filtran los envíos por
  * fecha de entrega y por tipo. Los tres se suman con AND y actúan solo sobre envíos no anulados, igual que `estadoEntrega`.
+ * `textoEnvio` busca dentro del destinatario y de la dirección (sin distinguir mayúsculas; vacío tras recortar no filtra) y
+ * limita igual a envíos no anulados. Es un dato personal: ningún mensaje de error lo repite.
  */
 export const consultarHistorialSchema = z
   .object({
@@ -540,6 +552,9 @@ export const consultarHistorialSchema = z
     fechaEntregaDesde: fechaCalendarioSchema.optional(),
     fechaEntregaHasta: fechaCalendarioSchema.optional(),
     tipoEnvio: z.enum(TIPOS_ENVIO_FILTRO).optional(),
+    // Busca dentro del destinatario y de la dirección. `textoLibre` rechaza el carácter nulo (la base no lo admite, daría 500),
+    // normaliza a NFC y recorta antes de medir. Vacío tras recortar equivale a no filtrar (lo resuelve el service)
+    textoEnvio: textoLibre(MENSAJE_TEXTO_ENVIO_TIPO, "textoEnvio").max(TEXTO_ENVIO_LONGITUD_MAXIMA, MENSAJE_TEXTO_ENVIO_LONGITUD).optional(),
     medioPago: medioPagoHistorialSchema.optional(),
     textoCliente: z.string().trim().max(TEXTO_CLIENTE_LONGITUD_MAXIMA).optional(),
     numeroComprobante: z.string().trim().max(NUMERO_COMPROBANTE_LONGITUD_MAXIMA).optional(),
