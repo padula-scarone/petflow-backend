@@ -9,6 +9,7 @@ import type {
   anularVentaCuerpoSchema,
   anularVentaParametrosSchema,
   consultarHistorialSchema,
+  consultarResumenEnviosSchema,
   consultarVentaSchema,
   ESTADOS_ENTREGA,
   ESTADOS_VENTA_HISTORIAL,
@@ -18,6 +19,7 @@ import type {
   marcarEntregaParametrosSchema,
   registrarVentaSchema,
   TIPOS_ENVIO,
+  TIPOS_ENVIO_FILTRO,
 } from "./ventas.schemas.js";
 
 // --- TIPOS DE ENTRADA ---
@@ -177,6 +179,40 @@ export type RegistrarVentaResponse = {
     DatosSeguimientoEnvio;
 };
 
+// --- RESUMEN DE ENVÍOS ---
+
+/** Query validada de `GET /api/ventas/envios/resumen`, inferida del esquema Zod. */
+export type ConsultarResumenEnviosInput = z.infer<typeof consultarResumenEnviosSchema>;
+
+/** Valor del filtro `tipoEnvio`: PROPIO, UBER o SIN_DEFINIR (tipo de envío nulo). */
+export type TipoEnvioFiltro = (typeof TIPOS_ENVIO_FILTRO)[number];
+
+/** Filtro del resumen ya traducido: el tipo y las dos fechas de calendario (`AAAA-MM-DD`, hora de Argentina) ya resueltas. */
+export type FiltroResumenEnvios = {
+  tipoEnvio?: TipoEnvioFiltro;
+  /** Hoy en Argentina. */
+  hoy: string;
+  /** El día siguiente a `hoy`. */
+  manana: string;
+};
+
+/** Conteos del resumen de envíos no anulados. Son enteros; ningún envío cuenta en `pendientes` y en `entregados` a la vez. */
+export type ConteosResumenEnvios = {
+  /** Envíos sin marca de entrega (incluye los que no tienen `fechaEntrega`). */
+  pendientes: number;
+  /** Pendientes con `fechaEntrega` anterior a hoy. */
+  atrasados: number;
+  /** Pendientes con `fechaEntrega` igual a hoy. */
+  paraHoy: number;
+  /** Pendientes con `fechaEntrega` igual a mañana. */
+  paraManana: number;
+  /** Envíos con marca de entrega. */
+  entregados: number;
+};
+
+/** Respuesta exitosa de `GET /api/ventas/envios/resumen`. */
+export type ConsultarResumenEnviosResponse = { exito: true } & ConteosResumenEnvios;
+
 // --- HISTORIAL DE VENTAS: ENTRADA Y FILTRO ---
 
 /** Query validada de `GET /api/ventas`, inferida del esquema Zod (ya con valores por defecto aplicados). */
@@ -199,10 +235,21 @@ export type FiltroHistorialVentas = {
   /** Solo ventas con esta modalidad de entrega (RETIRO o ENVIO). */
   modalidadEntrega?: ModalidadEntrega;
   /**
-   * Solo envíos no anulados, sin marca de entrega (PENDIENTE) o con ella (ENTREGADO). Con PENDIENTE cambia además el orden
-   * de la lista: por fecha y hora de entrega.
+   * Solo envíos no anulados, sin marca de entrega (PENDIENTE) o con ella (ENTREGADO). Cambia además el orden de la lista:
+   * por fecha y hora de entrega, ascendente con PENDIENTE y descendente con ENTREGADO.
    */
   estadoEntrega?: EstadoEntrega;
+  /** Límite inferior inclusivo del día de entrega (`AAAA-MM-DD`, columna `date`). Limita a envíos no anulados. */
+  fechaEntregaDesde?: string;
+  /** Límite superior inclusivo del día de entrega (`AAAA-MM-DD`, columna `date`). Limita a envíos no anulados. */
+  fechaEntregaHasta?: string;
+  /** Solo envíos de este tipo; `SIN_DEFINIR` es el tipo nulo. Limita a envíos no anulados. */
+  tipoEnvio?: TipoEnvioFiltro;
+  /**
+   * Texto contenido en `destinatarioEnvio` o en `direccionEnvio`, ya recortado y no vacío. Dato personal (RNF-VENTAS-03): no va
+   * a logs ni a mensajes. Limita a envíos no anulados.
+   */
+  textoEnvio?: string;
   /**
    * Un id: ventas con exactamente un pago, y que sea de ese medio (las mixtas no entran).
    * `"MIXTO"`: ventas con más de un pago. Los dos filtros son disjuntos: ninguna venta sale en ambos.
@@ -252,8 +299,24 @@ export type FilaHistorialVenta = {
   tipoEnvio: TipoEnvio | null;
   /** Instante en que se marcó como entregado; nulo mientras está pendiente. */
   fechaHoraEntregado: Date | null;
+  /**
+   * Dirección, destinatario, teléfono y notas del envío. Solo viene con `incluirDatosEnvio`; sin él es `null` y el
+   * repositorio ni siquiera pide esas columnas a la base.
+   */
+  datosEnvio: DatosEnvioPersonales | null;
   // Suma la fecha y el horario de entrega, ya convertidos a texto por el repositorio
 } & FechaHorarioEntrega;
+
+/**
+ * Datos personales de un envío (RNF-VENTAS-03): nulos con retiro, si no se cargaron y en las ventas anteriores.
+ * No se imprimen en logs ni se repiten en mensajes de error.
+ */
+export type DatosEnvioPersonales = {
+  direccionEnvio: string | null;
+  destinatarioEnvio: string | null;
+  telefonoEnvio: string | null;
+  notasEnvio: string | null;
+};
 
 /** Una página de filas más el total de registros que cumplen el filtro (sin paginar). */
 export type PaginaHistorialVentas = {
@@ -344,7 +407,18 @@ export type VentaHistorial = {
   fechaHoraEntregado: string | null;
   // Suma la fecha y el horario de entrega, nulos con retiro
 } & FechaHorarioEntrega &
-  ResumenProductosVenta;
+  ResumenProductosVenta &
+  Partial<DatosEnvioHistorial>;
+
+/**
+ * Lo que suma `incluirDatosEnvio` a cada venta del historial: los datos personales del envío y todos sus productos, con los
+ * mismos nombres y formato que `GET /api/ventas/:idVenta` (`cantidad` es texto con 3 decimales). Sin el parámetro las claves
+ * no existen (por eso `VentaHistorial` los toma como parciales).
+ */
+export type DatosEnvioHistorial = DatosEnvioPersonales & {
+  /** Todos los renglones de la venta, en orden de carga y sin recortar (a diferencia de `productos`). */
+  items: ProductoDeVentaHistorial[];
+};
 
 /** Metadatos de paginación de la respuesta. */
 export type PaginacionHistorial = {
@@ -525,9 +599,9 @@ export type VentaConsultada = {
    * Es solo informativa y se devuelve tal como se guardó, sea cual sea el estado actual de la venta.
    */
   fechaEstimadaPago: string | null;
-  /** Dirección de envío, o `null` con retiro y en las ventas anteriores. No viaja en el historial (dato personal). */
+  /** Dirección de envío, o `null` con retiro y en las ventas anteriores. En el historial viaja solo con `incluirDatosEnvio` (dato personal). */
   direccionEnvio: string | null;
-  /** Destinatario del envío, o `null` con retiro (también en ventas anteriores a que se exigiera). No viaja en el historial (dato personal). */
+  /** Destinatario del envío, o `null` con retiro (también en ventas anteriores a que se exigiera). En el historial viaja solo con `incluirDatosEnvio` (dato personal). */
   destinatarioEnvio: string | null;
   vendedor: VendedorVenta;
   /** Montos como texto con 2 decimales. */
@@ -561,7 +635,7 @@ export type VentaConsultada = {
    */
   usuarioEntregado: UsuarioEntregaVenta | null;
   // Suma la fecha y el horario de entrega, nulos con retiro y en las ventas anteriores, y `tipoEnvio`, `telefonoEnvio`
-  // y `notasEnvio`. El teléfono y las notas no viajan en el historial (datos personales)
+  // y `notasEnvio`. El teléfono y las notas viajan en el historial solo con `incluirDatosEnvio` (datos personales)
 } & FechaHorarioEntrega &
   DatosSeguimientoEnvio;
 

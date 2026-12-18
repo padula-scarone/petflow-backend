@@ -5,6 +5,7 @@ import {
   anularVentaCuerpoSchema,
   anularVentaParametrosSchema,
   consultarHistorialSchema,
+  consultarResumenEnviosSchema,
   consultarVentaSchema,
   liquidarFiadoParametrosSchema,
   liquidarFiadoSchema,
@@ -15,6 +16,7 @@ import {
 import {
   anularVenta,
   consultarHistorial,
+  consultarResumenEnvios,
   consultarVenta,
   liquidarFiado,
   marcarEntrega,
@@ -110,7 +112,8 @@ export async function postRegistrarVenta(req: Request, res: Response): Promise<v
  * Handler de `GET /api/ventas`: lista paginada del historial con filtros opcionales.
  * Valida la query y delega en el service. No contiene reglas de negocio ni exige caja abierta.
  * La sesión validada (cualquier rol) la exige `requerirRol` en la ruta, no este handler.
- * Filtros opcionales (AND entre sí): fechas, producto, estado, `origen`, `medioPago` (id de un medio con un único pago, o `MIXTO` para más de un pago), `textoCliente` y `numeroComprobante`.
+ * Filtros opcionales (AND entre sí): fechas, producto, estado, `origen`, `fechaEntregaDesde`/`fechaEntregaHasta`, `tipoEnvio` y `textoEnvio` (limitan a envíos no anulados), `medioPago` (id de un medio con un único pago, o `MIXTO` para más de un pago), `textoCliente` y `numeroComprobante`.
+ * Con `incluirDatosEnvio=true` (solo junto con `modalidadEntrega=ENVIO` o `estadoEntrega`) cada venta suma los datos personales del envío y `items`.
  * Respuestas: 200 con la página (vacía si está fuera de rango) y la hora del servidor; 400 con detalle por parámetro si la query es inválida.
  */
 export async function getConsultarHistorial(req: Request, res: Response): Promise<void> {
@@ -126,6 +129,32 @@ export async function getConsultarHistorial(req: Request, res: Response): Promis
     res.status(200).json(resultado);
   } catch (errorCapturado) {
     // Igual que en el alta: los errores de negocio se traducen y cualquier otro valor sube a Express
+    if (esErrorNegocio(errorCapturado)) {
+      res.status(errorCapturado.status).json({ exito: false, mensaje: errorCapturado.mensaje });
+      return;
+    }
+    throw errorCapturado;
+  }
+}
+
+/**
+ * Handler de `GET /api/ventas/envios/resumen`: conteos de los envíos no anulados (pendientes, atrasados, para hoy, para
+ * mañana y entregados), con `tipoEnvio` opcional. No contiene reglas de negocio ni exige caja abierta; la sesión y el rol
+ * (los mismos del historial) los exige `requerirRol` en la ruta.
+ * Respuestas: 200 `{ exito, pendientes, atrasados, paraHoy, paraManana, entregados }`; 400 con detalle por parámetro si la query es inválida.
+ */
+export async function getConsultarResumenEnvios(req: Request, res: Response): Promise<void> {
+  const parseo = consultarResumenEnviosSchema.safeParse(req.query);
+  if (!parseo.success) {
+    res.status(400).json(construirRespuestaValidacion("Parámetros de consulta inválidos", parseo.error.issues));
+    return;
+  }
+
+  try {
+    const resultado = await consultarResumenEnvios(parseo.data);
+    res.status(200).json(resultado);
+  } catch (errorCapturado) {
+    // Igual que en el historial: los errores de negocio se traducen y cualquier otro valor sube a Express
     if (esErrorNegocio(errorCapturado)) {
       res.status(errorCapturado.status).json({ exito: false, mensaje: errorCapturado.mensaje });
       return;

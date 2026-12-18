@@ -29,6 +29,7 @@ import type {
   AnularVentaInput,
   CobroARevertir,
   CobroFiadoCalculado,
+  ConteosResumenEnvios,
   DecisionAnulacion,
   DecisionReversionVenta,
   DescuentoVigente,
@@ -36,6 +37,7 @@ import type {
   DatosSeguimientoEnvio,
   EstadoVenta,
   FiltroHistorialVentas,
+  FiltroResumenEnvios,
   LecturaReversionVenta,
   LiquidarFiadoInput,
   MarcaEntregaGuardada,
@@ -940,6 +942,67 @@ async function buscarRenglonesDeVentas(
 // --- CONSULTA DE HISTORIAL ---
 
 /**
+ * Columnas personales del envío que el historial pide solo con `incluirDatosEnvio` (RNF-VENTAS-03). Sin el parámetro no se
+ * agregan al `select`: esos datos ni siquiera salen de la base.
+ */
+const SELECCION_DATOS_ENVIO_PERSONALES = {
+  direccionEnvio: true,
+  destinatarioEnvio: true,
+  telefonoEnvio: true,
+  notasEnvio: true,
+} satisfies Prisma.VentaSelect;
+
+/**
+ * Condiciones de los filtros de envío del historial: `estadoEntrega`, día de entrega (`fechaEntregaDesde`/`fechaEntregaHasta`)
+ * `tipoEnvio` y `textoEnvio`. Si hay alguno, la lista se limita a envíos no anulados (los dos primeros ítems) y cada filtro suma su ítem;
+ * sin ninguno devuelve una lista vacía y el historial queda como siempre. Se devuelven como lista para que el llamador las
+ * ponga en UN solo `AND`.
+ * La fecha de entrega es una columna `date`: se compara con la fecha de calendario (medianoche UTC) que escribe Prisma, no con
+ * la hora argentina. `SIN_DEFINIR` es el tipo nulo, y en Prisma el nulo se pide con `null`, no con una igualdad de texto.
+ */
+function construirCondicionesEnvio(filtro: FiltroHistorialVentas): Prisma.VentaWhereInput[] {
+  // `textoAFechaCalendario` devuelve `null` si no hay texto: así "hay filtro" y "el valor" salen de la misma variable
+  const fechaEntregaDesde = textoAFechaCalendario(filtro.fechaEntregaDesde);
+  const fechaEntregaHasta = textoAFechaCalendario(filtro.fechaEntregaHasta);
+  const hayFiltroDeEnvio =
+    filtro.estadoEntrega !== undefined ||
+    fechaEntregaDesde !== null ||
+    fechaEntregaHasta !== null ||
+    filtro.tipoEnvio !== undefined ||
+    filtro.textoEnvio !== undefined;
+  if (!hayFiltroDeEnvio) {
+    return [];
+  }
+
+  const condiciones: Prisma.VentaWhereInput[] = [{ modalidadEntrega: "ENVIO" }, { estado: { not: "ANULADA" } }];
+  if (filtro.estadoEntrega !== undefined) {
+    condiciones.push({ fechaHoraEntregado: filtro.estadoEntrega === "PENDIENTE" ? null : { not: null } });
+  }
+  if (fechaEntregaDesde !== null || fechaEntregaHasta !== null) {
+    condiciones.push({
+      fechaEntrega: {
+        ...(fechaEntregaDesde !== null ? { gte: fechaEntregaDesde } : {}),
+        ...(fechaEntregaHasta !== null ? { lte: fechaEntregaHasta } : {}),
+      },
+    });
+  }
+  if (filtro.tipoEnvio !== undefined) {
+    condiciones.push({ tipoEnvio: filtro.tipoEnvio === "SIN_DEFINIR" ? null : filtro.tipoEnvio });
+  }
+  // Destinatario O dirección (cada uno con "contains" sin distinguir mayúsculas, ILIKE; no ignora acentos). `%` y `_` actúan
+  // como comodines de LIKE. Las dos columnas son nulables: un envío sin dato en una de ellas coincide por la otra
+  if (filtro.textoEnvio !== undefined) {
+    condiciones.push({
+      OR: [
+        { destinatarioEnvio: { contains: filtro.textoEnvio, mode: "insensitive" } },
+        { direccionEnvio: { contains: filtro.textoEnvio, mode: "insensitive" } },
+      ],
+    });
+  }
+  return condiciones;
+}
+
+/**
  * Traduce el filtro del historial a la condición de Prisma.
  * Cada filtro presente suma una condición y todas se combinan con AND (son claves del mismo objeto).
  * Se arma con propiedades condicionales porque el tsconfig no admite asignar `undefined` a una propiedad opcional.
@@ -948,6 +1011,7 @@ async function buscarRenglonesDeVentas(
  */
 function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMixtas: number[]): Prisma.VentaWhereInput {
   const hayFiltroDeFecha = filtro.fechaDesdeInclusiva !== undefined || filtro.fechaHastaExclusiva !== undefined;
+  const condicionesEnvio = construirCondicionesEnvio(filtro);
 
   return {
     ...(hayFiltroDeFecha
@@ -964,17 +1028,10 @@ function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMix
     ...(filtro.origen !== undefined ? { origen: filtro.origen } : {}),
     // Es una columna propia de la venta (no una relación): filtro de igualdad, como `origen`
     ...(filtro.modalidadEntrega !== undefined ? { modalidadEntrega: filtro.modalidadEntrega } : {}),
-    // Solo envíos no anulados, con o sin marca. Va dentro de `AND` y no como claves sueltas: así no pisa los filtros
-    // `estado` ni `modalidadEntrega` y se combina con ellos (una combinación contradictoria da lista vacía)
-    ...(filtro.estadoEntrega !== undefined
-      ? {
-          AND: [
-            { modalidadEntrega: "ENVIO" },
-            { estado: { not: "ANULADA" } },
-            { fechaHoraEntregado: filtro.estadoEntrega === "PENDIENTE" ? null : { not: null } },
-          ],
-        }
-      : {}),
+    // Filtros de envío (`estadoEntrega`, día de entrega y tipo): solo envíos no anulados. Van dentro de UN solo `AND` y no
+    // como claves sueltas: así no pisan los filtros `estado` ni `modalidadEntrega` y se combinan con ellos (una combinación
+    // contradictoria da lista vacía). Con `estadoEntrega` los tres primeros ítems son los de siempre y en el mismo orden
+    ...(condicionesEnvio.length > 0 ? { AND: condicionesEnvio } : {}),
     // Medio puntual: exactamente un pago y de ese medio. Se logra con "some" del medio y excluyendo las ventas mixtas
     // (más de un pago), así una venta que usó ese medio junto con otro sale solo con "MIXTO" y nunca en los dos filtros.
     // "MIXTO": las ventas con más de un pago, por sus ids. Ambos usan la misma lista de ids mixtos, de modo que sus
@@ -997,8 +1054,10 @@ function construirCondicionHistorial(filtro: FiltroHistorialVentas, idsVentasMix
 
 /**
  * Orden de la lista del historial. Con `estadoEntrega` PENDIENTE, los envíos que hay que entregar antes van primero:
- * fecha de entrega y hora "desde" ascendentes con los nulos al final, y desempate por id. En cualquier otro caso, fecha
- * de la venta e id descendentes. Los dos terminan en el id, así que la paginación no repite ni saltea filas.
+ * fecha de entrega y hora "desde" ascendentes con los nulos al final, y desempate por id. Con ENTREGADO, al revés: los
+ * entregados más recientes primero (fecha de entrega y hora "desde" descendentes, nulos al final, desempate por id
+ * descendente). En cualquier otro caso, fecha de la venta e id descendentes. Todos terminan en el id, así que la
+ * paginación no repite ni saltea filas.
  */
 function construirOrdenHistorial(filtro: FiltroHistorialVentas): Prisma.VentaOrderByWithRelationInput[] {
   if (filtro.estadoEntrega === "PENDIENTE") {
@@ -1006,6 +1065,14 @@ function construirOrdenHistorial(filtro: FiltroHistorialVentas): Prisma.VentaOrd
       { fechaEntrega: { sort: "asc", nulls: "last" } },
       { horaEntregaDesde: { sort: "asc", nulls: "last" } },
       { idVenta: "asc" },
+    ];
+  }
+  if (filtro.estadoEntrega === "ENTREGADO") {
+    // "nulls last" explícito: en PostgreSQL un orden descendente pondría los nulos primero por omisión
+    return [
+      { fechaEntrega: { sort: "desc", nulls: "last" } },
+      { horaEntregaDesde: { sort: "desc", nulls: "last" } },
+      { idVenta: "desc" },
     ];
   }
   return [{ fechaHora: "desc" }, { idVenta: "desc" }];
@@ -1021,11 +1088,14 @@ function construirOrdenHistorial(filtro: FiltroHistorialVentas): Prisma.VentaOrd
  * @param filtro Filtros ya traducidos (fechas como instantes).
  * @param desplazamiento Cantidad de filas a saltar.
  * @param cantidadPorPagina Cantidad máxima de filas a devolver.
+ * @param incluirDatosEnvio Si es `true`, el mismo `select` de la lista suma dirección, destinatario, teléfono y notas (sin
+ * ninguna consulta más; los productos ya se leen para toda la página). Sin él, esas columnas no se piden.
  */
 export async function buscarHistorialVentas(
   filtro: FiltroHistorialVentas,
   desplazamiento: number,
   cantidadPorPagina: number,
+  incluirDatosEnvio: boolean,
 ): Promise<PaginaHistorialVentas> {
   // Transacción interactiva (y no el arreglo de consultas) porque hay lecturas que dependen de otras:
   // los ids mixtos arman el where y los ids de la página arman el conteo de cambios.
@@ -1067,6 +1137,8 @@ export async function buscarHistorialVentas(
           horaEntregaDesde: true,
           horaEntregaHasta: true,
           fechaHoraEntregado: true,
+          // Datos personales del envío: solo con `incluirDatosEnvio`, en este mismo select (sin consulta aparte)
+          ...(incluirDatosEnvio ? SELECCION_DATOS_ENVIO_PERSONALES : {}),
           // Si tiene `pagos_venta` la ventana de anulación corre desde el pago; si no, desde la venta
           _count: { select: { pagos: true } },
         },
@@ -1106,6 +1178,14 @@ export async function buscarHistorialVentas(
           tipoEnvio: aTipoEnvio(fila.tipoEnvio),
           ...convertirFechaHorarioEntrega(fila),
           fechaHoraEntregado: fila.fechaHoraEntregado,
+          datosEnvio: incluirDatosEnvio
+            ? {
+                direccionEnvio: fila.direccionEnvio ?? null,
+                destinatarioEnvio: fila.destinatarioEnvio ?? null,
+                telefonoEnvio: fila.telefonoEnvio ?? null,
+                notasEnvio: fila.notasEnvio ?? null,
+              }
+            : null,
         })),
         totalRegistros,
         renglones,
@@ -1311,6 +1391,64 @@ export async function buscarVentaSinMarca(idVenta: number): Promise<VentaSinMarc
     where: { idVenta },
     select: { modalidadEntrega: true, estado: true },
   });
+}
+
+// --- RESUMEN DE ENVÍOS ---
+
+/** Fila de la consulta del resumen: los conteos llegan como `integer` (`::int`) y por eso como número. */
+type FilaSqlResumenEnvios = {
+  pendientes: number;
+  atrasados: number;
+  para_hoy: number;
+  para_manana: number;
+  entregados: number;
+};
+
+/**
+ * Cuenta los envíos no anulados por situación de entrega, con UNA sola sentencia (`COUNT(*) FILTER`) y sin transacción: una
+ * sola sentencia ya lee una foto consistente. No trae filas ni datos personales.
+ * Es SQL propio (`$queryRaw`) porque Prisma no puede calcular varios conteos condicionales en una consulta. Los valores van
+ * como parámetros (`Prisma.sql`), nunca concatenados; el texto fijo son literales de la regla de negocio.
+ * Tipos de las columnas (`schema.prisma`): `modalidad_entrega` y `estado` son enumerados (`modalidad_entrega`, `estado_venta`)
+ * y se comparan con literales sin tipo, que PostgreSQL resuelve al enumerado (por eso no llevan cast); `tipo_envio` es
+ * `varchar(10)`; `fecha_entrega` es `date` y se compara con parámetros `::date`; `fecha_hora_entregado` es `timestamptz` y solo se
+ * pregunta si es nulo. `COUNT(*)` llega como `bigint`, por eso `::int`. TypeScript no valida los nombres de tablas y columnas.
+ * Las ventas sin `fecha_entrega` (envíos anteriores) cuentan como pendientes pero no como atrasadas, de hoy ni de mañana (la
+ * comparación con NULL no es verdadera).
+ * @param filtro Tipo de envío opcional y las fechas de hoy y de mañana, ya resueltas por el service.
+ */
+export async function contarResumenEnvios(filtro: FiltroResumenEnvios): Promise<ConteosResumenEnvios> {
+  // `SIN_DEFINIR` es el tipo nulo: se pregunta con IS NULL, no con una igualdad
+  const condicionTipoEnvio =
+    filtro.tipoEnvio === undefined
+      ? Prisma.empty
+      : filtro.tipoEnvio === "SIN_DEFINIR"
+        ? Prisma.sql`AND tipo_envio IS NULL`
+        : Prisma.sql`AND tipo_envio = ${filtro.tipoEnvio}`;
+
+  const filas = await prisma.$queryRaw<FilaSqlResumenEnvios[]>(Prisma.sql`
+    SELECT
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NULL)::int AS pendientes,
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NULL AND fecha_entrega < ${filtro.hoy}::date)::int AS atrasados,
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NULL AND fecha_entrega = ${filtro.hoy}::date)::int AS para_hoy,
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NULL AND fecha_entrega = ${filtro.manana}::date)::int AS para_manana,
+      COUNT(*) FILTER (WHERE fecha_hora_entregado IS NOT NULL)::int AS entregados
+    FROM public.ventas
+    WHERE modalidad_entrega = 'ENVIO' AND estado <> 'ANULADA' ${condicionTipoEnvio}
+  `);
+
+  // Un agregado sin GROUP BY siempre devuelve una fila (con ceros si no hay envíos): que falte sería un fallo, no un "0"
+  const fila = filas[0];
+  if (fila === undefined) {
+    throw new Error("El resumen de envíos no devolvió ninguna fila");
+  }
+  return {
+    pendientes: fila.pendientes,
+    atrasados: fila.atrasados,
+    paraHoy: fila.para_hoy,
+    paraManana: fila.para_manana,
+    entregados: fila.entregados,
+  };
 }
 
 // --- UTILIDADES ---

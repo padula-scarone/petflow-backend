@@ -410,6 +410,12 @@ export const ESTADOS_VENTA_HISTORIAL = ["COMPLETADA", "PENDIENTE_PAGO", "ANULADA
 /** Valores del filtro `estadoEntrega`: envíos no anulados sin marca de entrega (PENDIENTE) o con ella (ENTREGADO). */
 export const ESTADOS_ENTREGA = ["PENDIENTE", "ENTREGADO"] as const;
 
+/**
+ * Valores del filtro `tipoEnvio`: los dos tipos que se cargan en el alta más `SIN_DEFINIR`, que es el tipo de envío nulo
+ * (un envío sin indicar quién lo lleva). `SIN_DEFINIR` solo existe como filtro: no se puede cargar ni se devuelve.
+ */
+export const TIPOS_ENVIO_FILTRO = [...TIPOS_ENVIO, "SIN_DEFINIR"] as const;
+
 /** Tamaño de página cuando el cliente no lo indica. */
 export const CANTIDAD_POR_PAGINA_PREDETERMINADA = 20;
 
@@ -439,8 +445,25 @@ export const ID_MEDIO_PAGO_MAXIMO = 2_147_483_647;
 /** Largo máximo de `textoCliente`: coincide con la columna `deudores.nombre_completo` (VARCHAR(100)), por la que se busca. */
 export const TEXTO_CLIENTE_LONGITUD_MAXIMA = 100;
 
+/**
+ * Largo máximo de `textoEnvio`. Las columnas por las que se busca (`destinatario_envio` y `direccion_envio`) admiten más, pero un
+ * texto de búsqueda más largo que esto no es un uso razonable y acota el patrón que recibe la base.
+ */
+export const TEXTO_ENVIO_LONGITUD_MAXIMA = 100;
+
+/** Mensajes fijos de `textoEnvio`: no repiten el valor recibido, porque es un dato personal (RNF-VENTAS-03). */
+const MENSAJE_TEXTO_ENVIO_TIPO = "textoEnvio debe ser texto";
+const MENSAJE_TEXTO_ENVIO_LONGITUD = `textoEnvio admite hasta ${TEXTO_ENVIO_LONGITUD_MAXIMA} caracteres`;
+
 /** Largo máximo de `numeroComprobante`: coincide con la columna `numero_comprobante` (VARCHAR(30)). */
 export const NUMERO_COMPROBANTE_LONGITUD_MAXIMA = 30;
+
+/** Mensaje de `incluirDatosEnvio` con un valor distinto de `true` (o repetido). Fijo: no repite lo recibido. */
+const MENSAJE_INCLUIR_DATOS_ENVIO_VALOR = "incluirDatosEnvio solo admite el valor true";
+
+/** Mensaje de `incluirDatosEnvio` sin envío acotado: el historial general nunca arrastra datos personales (RNF-VENTAS-03). */
+const MENSAJE_INCLUIR_DATOS_ENVIO_ALCANCE =
+  "incluirDatosEnvio solo se admite junto con modalidadEntrega=ENVIO o con estadoEntrega";
 
 // --- CONSULTA DE HISTORIAL: AUXILIARES ---
 
@@ -506,6 +529,12 @@ export const medioPagoHistorialSchema = z
  * Las fechas son inclusivas en ambos extremos y se interpretan en hora de Argentina.
  * `textoCliente` (nombre del deudor) y `numeroComprobante` buscan dentro del texto (sin distinguir mayúsculas) y, si quedan vacíos
  * tras el recorte, equivalen a no filtrar (lo resuelve el service, igual que `busqueda` en productos).
+ * `incluirDatosEnvio` no es un filtro: pide los datos personales del envío y los productos de cada venta. Solo admite `true` y solo
+ * junto con `modalidadEntrega=ENVIO` o con `estadoEntrega` (400 en otro caso).
+ * `fechaEntregaDesde`/`fechaEntregaHasta` (día de calendario, inclusivos, desde <= hasta) y `tipoEnvio` filtran los envíos por
+ * fecha de entrega y por tipo. Los tres se suman con AND y actúan solo sobre envíos no anulados, igual que `estadoEntrega`.
+ * `textoEnvio` busca dentro del destinatario y de la dirección (sin distinguir mayúsculas; vacío tras recortar no filtra) y
+ * limita igual a envíos no anulados. Es un dato personal: ningún mensaje de error lo repite.
  */
 export const consultarHistorialSchema = z
   .object({
@@ -519,12 +548,38 @@ export const consultarHistorialSchema = z
     // Mismos valores que el alta (`MODALIDADES_ENTREGA`), así el filtro no puede divergir del campo que filtra
     modalidadEntrega: z.enum(MODALIDADES_ENTREGA).optional(),
     estadoEntrega: z.enum(ESTADOS_ENTREGA).optional(),
+    // Día de entrega del envío (columna `date`), no la fecha de la venta: no se confunden con `fechaDesde`/`fechaHasta`
+    fechaEntregaDesde: fechaCalendarioSchema.optional(),
+    fechaEntregaHasta: fechaCalendarioSchema.optional(),
+    tipoEnvio: z.enum(TIPOS_ENVIO_FILTRO).optional(),
+    // Busca dentro del destinatario y de la dirección. `textoLibre` rechaza el carácter nulo (la base no lo admite, daría 500),
+    // normaliza a NFC y recorta antes de medir. Vacío tras recortar equivale a no filtrar (lo resuelve el service)
+    textoEnvio: textoLibre(MENSAJE_TEXTO_ENVIO_TIPO, "textoEnvio").max(TEXTO_ENVIO_LONGITUD_MAXIMA, MENSAJE_TEXTO_ENVIO_LONGITUD).optional(),
     medioPago: medioPagoHistorialSchema.optional(),
     textoCliente: z.string().trim().max(TEXTO_CLIENTE_LONGITUD_MAXIMA).optional(),
     numeroComprobante: z.string().trim().max(NUMERO_COMPROBANTE_LONGITUD_MAXIMA).optional(),
+    // Solo el literal "true" (cualquier otro valor, incluido "false" y el vacío, es 400). Sale como `true` o ausente
+    incluirDatosEnvio: z
+      .literal("true", { error: MENSAJE_INCLUIR_DATOS_ENVIO_VALOR })
+      .transform(() => true as const)
+      .optional(),
   })
   // Con el formato AAAA-MM-DD la comparación de texto equivale a la cronológica
   .superRefine((consulta, contexto) => {
+    // Los datos personales del envío solo salen en una consulta ya acotada a envíos: con ENVIO o con estadoEntrega
+    // (que solo devuelve envíos). Con RETIRO, o sin ninguno de los dos, el historial podría arrastrar ventas sin envío
+    if (
+      consulta.incluirDatosEnvio === true &&
+      consulta.modalidadEntrega !== "ENVIO" &&
+      consulta.estadoEntrega === undefined
+    ) {
+      contexto.addIssue({
+        code: "custom",
+        path: ["incluirDatosEnvio"],
+        message: MENSAJE_INCLUIR_DATOS_ENVIO_ALCANCE,
+      });
+    }
+
     if (
       consulta.fechaDesde !== undefined &&
       consulta.fechaHasta !== undefined &&
@@ -536,7 +591,30 @@ export const consultarHistorialSchema = z
         message: "fechaDesde no puede ser posterior a fechaHasta",
       });
     }
+
+    // Mismo formato AAAA-MM-DD: la comparación de texto equivale a la cronológica
+    if (
+      consulta.fechaEntregaDesde !== undefined &&
+      consulta.fechaEntregaHasta !== undefined &&
+      consulta.fechaEntregaDesde > consulta.fechaEntregaHasta
+    ) {
+      contexto.addIssue({
+        code: "custom",
+        path: ["fechaEntregaDesde"],
+        message: "fechaEntregaDesde no puede ser posterior a fechaEntregaHasta",
+      });
+    }
   });
+
+// --- RESUMEN DE ENVÍOS: ESQUEMA ---
+
+/**
+ * Contrato de entrada de `GET /api/ventas/envios/resumen` (query param, opcional). `tipoEnvio` es PROPIO, UBER o SIN_DEFINIR en
+ * mayúsculas; un valor vacío o repetido es 400 (es un enumerado, como `modalidadEntrega`). No pagina: no devuelve filas.
+ */
+export const consultarResumenEnviosSchema = z.object({
+  tipoEnvio: z.enum(TIPOS_ENVIO_FILTRO).optional(),
+});
 
 // --- CONSULTA DE UNA VENTA: ESQUEMA ---
 

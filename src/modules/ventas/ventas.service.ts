@@ -3,6 +3,7 @@ import {
   buscarHistorialVentas,
   buscarVentaPorId,
   buscarVentaSinMarca,
+  contarResumenEnvios,
   escribirMarcaEntrega,
   liquidarFiadoAtomico,
   registrarVentaAtomica,
@@ -14,7 +15,11 @@ import type { Deudor } from "../deudores/deudores.types.js";
 import { calcularMontoConAjuste } from "../../shared/ajuste-medio-pago.js";
 import { Decimal, redondearAMoneda } from "../../shared/decimal.js";
 import { esVentaFiada } from "../../shared/es-fiado.js";
-import { calcularHoyArgentina, HORAS_DESFASE_ARGENTINA_RESPECTO_UTC } from "../../shared/fecha-argentina.js";
+import {
+  calcularDiaSiguiente,
+  calcularHoyArgentina,
+  HORAS_DESFASE_ARGENTINA_RESPECTO_UTC,
+} from "../../shared/fecha-argentina.js";
 import { calcularImporteAdeudado } from "../../shared/importe-adeudado.js";
 import { armarPagosFiado } from "../../shared/pagos-fiado.js";
 import { repartirReversionCobro, type ReversionDePago } from "../../shared/reparto-reversion-cobro.js";
@@ -44,6 +49,8 @@ import type {
   CobroRevertidoRespuesta,
   ConsultarHistorialInput,
   ConsultarHistorialResponse,
+  ConsultarResumenEnviosInput,
+  ConsultarResumenEnviosResponse,
   ConsultarVentaInput,
   ConsultarVentaResponse,
   DecisionAnulacion,
@@ -65,6 +72,7 @@ import type {
   PagoVentaConsultado,
   PagoVentaCalculado,
   PagoVentaDetallado,
+  ProductoDeVentaHistorial,
   ProductoVigente,
   RegistrarVentaInput,
   RegistrarVentaResponse,
@@ -447,8 +455,18 @@ export async function consultarHistorial(consulta: ConsultarHistorialInput): Pro
   const filtro = calcularFiltroHistorial(consulta);
   const desplazamiento = calcularDesplazamiento(consulta.pagina, consulta.cantidadPorPagina);
 
-  const paginaEncontrada = await buscarHistorialVentas(filtro, desplazamiento, consulta.cantidadPorPagina);
+  // `incluirDatosEnvio` es `true` o ausente (el esquema rechaza cualquier otro valor)
+  const incluirDatosEnvio = consulta.incluirDatosEnvio === true;
+
+  const paginaEncontrada = await buscarHistorialVentas(
+    filtro,
+    desplazamiento,
+    consulta.cantidadPorPagina,
+    incluirDatosEnvio,
+  );
   const resumenesPorVenta = resumirProductosPorVenta(paginaEncontrada.renglones, filtro.idProducto);
+  // Los items salen de los mismos renglones que ya se leyeron para `productos`: no suman ninguna consulta
+  const itemsPorVenta = incluirDatosEnvio ? agruparItemsPorVenta(paginaEncontrada.renglones) : null;
 
   return {
     exito: true,
@@ -456,7 +474,11 @@ export async function consultarHistorial(consulta: ConsultarHistorialInput): Pro
     fechaHoraServidor: new Date().toISOString(),
     ventas: paginaEncontrada.filas.map((fila) =>
       // El alta exige al menos un renglon; una venta sin ninguno solo podria venir de datos cargados por fuera
-      convertirFilaHistorial(fila, resumenesPorVenta.get(fila.idVenta) ?? { productos: [], cantidadProductos: 0 }),
+      convertirFilaHistorial(
+        fila,
+        resumenesPorVenta.get(fila.idVenta) ?? { productos: [], cantidadProductos: 0 },
+        itemsPorVenta === null ? null : (itemsPorVenta.get(fila.idVenta) ?? []),
+      ),
     ),
     paginacion: {
       pagina: consulta.pagina,
@@ -465,6 +487,28 @@ export async function consultarHistorial(consulta: ConsultarHistorialInput): Pro
       totalPaginas: calcularTotalPaginas(paginaEncontrada.totalRegistros, consulta.cantidadPorPagina),
     },
   };
+}
+
+// --- RESUMEN DE ENVÍOS ---
+
+/**
+ * Cuenta los envíos no anulados por situación de entrega: pendientes, atrasados, para hoy, para mañana y entregados.
+ * "Hoy" es el de Argentina (`calcularHoyArgentina`) y "mañana" el día siguiente (`calcularDiaSiguiente`). El reloj lo recibe
+ * como parámetro (por defecto el del servidor) para poder probar cualquier instante. No pagina ni devuelve filas.
+ * @param consulta Query ya validada por Zod (`tipoEnvio` opcional).
+ * @param ahora Instante de referencia; lo toma quien orquesta.
+ */
+export async function consultarResumenEnvios(
+  consulta: ConsultarResumenEnviosInput,
+  ahora: Date = new Date(),
+): Promise<ConsultarResumenEnviosResponse> {
+  const hoy = calcularHoyArgentina(ahora);
+  const conteos = await contarResumenEnvios({
+    ...(consulta.tipoEnvio !== undefined ? { tipoEnvio: consulta.tipoEnvio } : {}),
+    hoy,
+    manana: calcularDiaSiguiente(hoy),
+  });
+  return { exito: true, ...conteos };
 }
 
 // --- CÁLCULO PURO DEL HISTORIAL ---
@@ -489,6 +533,12 @@ export function calcularFiltroHistorial(consulta: ConsultarHistorialInput): Filt
     ...(consulta.origen !== undefined ? { origen: consulta.origen } : {}),
     ...(consulta.modalidadEntrega !== undefined ? { modalidadEntrega: consulta.modalidadEntrega } : {}),
     ...(consulta.estadoEntrega !== undefined ? { estadoEntrega: consulta.estadoEntrega } : {}),
+    // Los días de entrega pasan como texto: la columna es `date` y la conversión a fecha la hace el repository
+    ...(consulta.fechaEntregaDesde !== undefined ? { fechaEntregaDesde: consulta.fechaEntregaDesde } : {}),
+    ...(consulta.fechaEntregaHasta !== undefined ? { fechaEntregaHasta: consulta.fechaEntregaHasta } : {}),
+    ...(consulta.tipoEnvio !== undefined ? { tipoEnvio: consulta.tipoEnvio } : {}),
+    // Un texto vacío tras el recorte equivale a no filtrar, igual que `textoCliente`
+    ...(consulta.textoEnvio !== undefined && consulta.textoEnvio !== "" ? { textoEnvio: consulta.textoEnvio } : {}),
     ...(consulta.medioPago !== undefined ? { medioPago: consulta.medioPago } : {}),
     // Un texto vacío tras el recorte equivale a no filtrar (el front lo manda así cuando el campo está limpio)
     ...(consulta.textoCliente !== undefined && consulta.textoCliente !== ""
@@ -595,8 +645,14 @@ export function calcularMontosFiado(datos: {
 /**
  * Convierte una fila del repositorio al formato de la respuesta (fechas ISO y monto con 2 decimales)
  * y le suma el resumen de sus productos.
+ * @param items Todos los productos de la venta si se pidió `incluirDatosEnvio`; `null` si no (entonces la fila tampoco trae
+ * datos personales y la respuesta es la de siempre, sin las claves nuevas).
  */
-function convertirFilaHistorial(fila: FilaHistorialVenta, resumen: ResumenProductosVenta): VentaHistorial {
+function convertirFilaHistorial(
+  fila: FilaHistorialVenta,
+  resumen: ResumenProductosVenta,
+  items: ProductoDeVentaHistorial[] | null,
+): VentaHistorial {
   const limiteModificacion = calcularLimiteModificacionVenta(fila);
   const esFiado = esVentaFiada({
     idDeudor: fila.deudor === null ? null : fila.deudor.idDeudor,
@@ -622,7 +678,8 @@ function convertirFilaHistorial(fila: FilaHistorialVenta, resumen: ResumenProduc
     deudor: fila.deudor,
     origen: fila.origen,
     modalidadEntrega: fila.modalidadEntrega,
-    // Seguimiento del envío: todo nulo con retiro. Sin dirección, destinatario, teléfono ni notas
+    // Seguimiento del envío: todo nulo con retiro. Sin dirección, destinatario, teléfono ni notas: esos cuatro solo se suman
+    // más abajo, con `incluirDatosEnvio`
     tipoEnvio: fila.tipoEnvio,
     fechaEntrega: fila.fechaEntrega,
     horaEntregaDesde: fila.horaEntregaDesde,
@@ -633,10 +690,42 @@ function convertirFilaHistorial(fila: FilaHistorialVenta, resumen: ResumenProduc
     esFiado,
     ...montosFiado,
     ...resumen,
+    // Solo con `incluirDatosEnvio`: datos personales del envío (RNF-VENTAS-03) y todos los productos
+    ...(fila.datosEnvio !== null && items !== null ? { ...fila.datosEnvio, items } : {}),
   };
 }
 
 // --- PRODUCTOS DE LA VENTA EN EL HISTORIAL ---
+
+/**
+ * Agrupa por venta TODOS los renglones de una página para `items` (`incluirDatosEnvio`). A diferencia de
+ * `resumirProductosPorVenta` no recorta ni prioriza por `idProducto`: va en orden de carga (`idDetalle`), igual que los
+ * ítems de `GET /api/ventas/:idVenta`, con el mismo formato (`cantidad` con 3 decimales). Es pura y no modifica la entrada.
+ * @param renglones Renglones de todas las ventas de la página, en cualquier orden.
+ * @returns Los items de cada venta con renglones; una venta sin renglones no aparece.
+ */
+export function agruparItemsPorVenta(
+  renglones: ReadonlyArray<RenglonHistorialVenta>,
+): Map<number, ProductoDeVentaHistorial[]> {
+  const renglonesOrdenados = [...renglones].sort((uno, otro) => uno.idDetalle - otro.idDetalle);
+
+  const itemsPorVenta = new Map<number, ProductoDeVentaHistorial[]>();
+  for (const renglon of renglonesOrdenados) {
+    const item: ProductoDeVentaHistorial = {
+      idProducto: renglon.idProducto,
+      nombreProducto: renglon.nombreProducto,
+      formatoVenta: renglon.formatoVenta,
+      cantidad: formatearMilesimas(renglon.cantidadMilesimas),
+    };
+    const itemsDeLaVenta = itemsPorVenta.get(renglon.idVenta);
+    if (itemsDeLaVenta === undefined) {
+      itemsPorVenta.set(renglon.idVenta, [item]);
+    } else {
+      itemsDeLaVenta.push(item);
+    }
+  }
+  return itemsPorVenta;
+}
 
 /**
  * Agrupa por venta los renglones de una pagina y arma lo que muestra cada tarjeta: los primeros
@@ -736,15 +825,15 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
     fechaHoraLimiteModificacion: limiteModificacion === null ? null : limiteModificacion.toISOString(),
     origen: venta.origen,
     modalidadEntrega: venta.modalidadEntrega,
-    // Nula con retiro y en las ventas anteriores; el historial (`convertirFilaHistorial`) no la devuelve a propósito
+    // Nula con retiro y en las ventas anteriores; el historial (`convertirFilaHistorial`) no la devuelve a propósito, salvo con `incluirDatosEnvio`
     direccionEnvio: venta.direccionEnvio,
-    // Nulo con retiro y, a veces, en ventas anteriores a que se exigiera. Como la dirección, no va en el historial
+    // Nulo con retiro y, a veces, en ventas anteriores a que se exigiera. Como la dirección, no va en el historial salvo con `incluirDatosEnvio`
     destinatarioEnvio: venta.destinatarioEnvio,
     // Mismo criterio: nulas con retiro y en las ventas anteriores, y fuera del historial
     fechaEntrega: venta.fechaEntrega,
     horaEntregaDesde: venta.horaEntregaDesde,
     horaEntregaHasta: venta.horaEntregaHasta,
-    // Seguimiento del envío; el teléfono y las notas, como la dirección, no van en el historial
+    // Seguimiento del envío; el teléfono y las notas, como la dirección, no van en el historial salvo con `incluirDatosEnvio`
     tipoEnvio: venta.tipoEnvio,
     telefonoEnvio: venta.telefonoEnvio,
     notasEnvio: venta.notasEnvio,
