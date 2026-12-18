@@ -599,9 +599,9 @@ export type VentaConsultada = {
    * Es solo informativa y se devuelve tal como se guardó, sea cual sea el estado actual de la venta.
    */
   fechaEstimadaPago: string | null;
-  /** Dirección de envío, o `null` con retiro y en las ventas anteriores. No viaja en el historial (dato personal). */
+  /** Dirección de envío, o `null` con retiro y en las ventas anteriores. En el historial viaja solo con `incluirDatosEnvio` (dato personal). */
   direccionEnvio: string | null;
-  /** Destinatario del envío, o `null` con retiro (también en ventas anteriores a que se exigiera). No viaja en el historial (dato personal). */
+  /** Destinatario del envío, o `null` con retiro (también en ventas anteriores a que se exigiera). En el historial viaja solo con `incluirDatosEnvio` (dato personal). */
   destinatarioEnvio: string | null;
   vendedor: VendedorVenta;
   /** Montos como texto con 2 decimales. */
@@ -635,7 +635,7 @@ export type VentaConsultada = {
    */
   usuarioEntregado: UsuarioEntregaVenta | null;
   // Suma la fecha y el horario de entrega, nulos con retiro y en las ventas anteriores, y `tipoEnvio`, `telefonoEnvio`
-  // y `notasEnvio`. El teléfono y las notas no viajan en el historial (datos personales)
+  // y `notasEnvio`. El teléfono y las notas viajan en el historial solo con `incluirDatosEnvio` (datos personales)
 } & FechaHorarioEntrega &
   DatosSeguimientoEnvio;
 
