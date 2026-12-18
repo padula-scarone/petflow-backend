@@ -678,7 +678,8 @@ function convertirFilaHistorial(
     deudor: fila.deudor,
     origen: fila.origen,
     modalidadEntrega: fila.modalidadEntrega,
-    // Seguimiento del envío: todo nulo con retiro. Sin dirección, destinatario, teléfono ni notas
+    // Seguimiento del envío: todo nulo con retiro. Sin dirección, destinatario, teléfono ni notas: esos cuatro solo se suman
+    // más abajo, con `incluirDatosEnvio`
     tipoEnvio: fila.tipoEnvio,
     fechaEntrega: fila.fechaEntrega,
     horaEntregaDesde: fila.horaEntregaDesde,
@@ -824,15 +825,15 @@ function convertirVentaDetallada(venta: VentaDetallada): ConsultarVentaResponse[
     fechaHoraLimiteModificacion: limiteModificacion === null ? null : limiteModificacion.toISOString(),
     origen: venta.origen,
     modalidadEntrega: venta.modalidadEntrega,
-    // Nula con retiro y en las ventas anteriores; el historial (`convertirFilaHistorial`) no la devuelve a propósito
+    // Nula con retiro y en las ventas anteriores; el historial (`convertirFilaHistorial`) no la devuelve a propósito, salvo con `incluirDatosEnvio`
     direccionEnvio: venta.direccionEnvio,
-    // Nulo con retiro y, a veces, en ventas anteriores a que se exigiera. Como la dirección, no va en el historial
+    // Nulo con retiro y, a veces, en ventas anteriores a que se exigiera. Como la dirección, no va en el historial salvo con `incluirDatosEnvio`
     destinatarioEnvio: venta.destinatarioEnvio,
     // Mismo criterio: nulas con retiro y en las ventas anteriores, y fuera del historial
     fechaEntrega: venta.fechaEntrega,
     horaEntregaDesde: venta.horaEntregaDesde,
     horaEntregaHasta: venta.horaEntregaHasta,
-    // Seguimiento del envío; el teléfono y las notas, como la dirección, no van en el historial
+    // Seguimiento del envío; el teléfono y las notas, como la dirección, no van en el historial salvo con `incluirDatosEnvio`
     tipoEnvio: venta.tipoEnvio,
     telefonoEnvio: venta.telefonoEnvio,
     notasEnvio: venta.notasEnvio,
